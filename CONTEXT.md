@@ -1,0 +1,112 @@
+# CONTEXT: relay
+
+Handoff notes for picking this project up in a new session. Read this first,
+then `README.md`. The other repos have their own `CONTEXT.md`.
+
+## The project
+
+**Callback for Home Assistant**: Home Assistant phones you. It rings the phone
+like a real call (CallKit on Apple, Telecom on Android), speaks with Home
+Assistant's text-to-speech, listens with its speech-to-text, and acts on the
+answer. It can call one phone, several, or all paired phones.
+
+Four repos in the GitHub org `ha-callback`, all MIT:
+
+| Repo | What | Stack |
+| --- | --- | --- |
+| `integration` | Home Assistant custom integration, domain `callback` | Python 3.14, Home Assistant 2026.12+ |
+| `ios` | One universal app: iPhone, iPad, Apple Vision Pro, plus a native macOS app (not Catalyst) | Swift / SwiftUI, XcodeGen |
+| `android` | Android app | Kotlin / Jetpack Compose |
+| `relay` | Stateless push relay, so the publisher's APNs/Firebase keys never ship in the apps | Python 3.13, aiohttp, Docker |
+
+The apps are distributed through the App Store and Google Play; the integration
+through Home Assistant's Marketplace (core 2026.12, the successor to HACS, which
+still reads `hacs.json` and the `hacs/default` catalog).
+
+Brand: "Callback for Home Assistant". URL scheme: `hacallback://`. Bundle and
+application id are still the placeholder `com.example.hacallback`.
+
+### How a call works
+
+1. An automation runs `callback.announce`, `callback.ask_question` or
+   `callback.start_conversation` (shown in the UI as "Call and ask a question
+   (AI)"), or the standard `assist_satellite.*` actions on a phone's satellite
+   entity.
+2. The integration asks the relay to ring the phone: APNs VoIP push (iOS,
+   iPadOS, visionOS), APNs time-sensitive alert (macOS), or FCM high-priority
+   data message (Android). Relay tokens are the push token AES-GCM-encrypted
+   with the relay's secret, so the relay has no database.
+3. The phone rings, and connects a WebSocket to
+   `/api/callback/calls/{call_id}/ws` on Home Assistant as soon as it rings
+   (so other phones can be told "answered elsewhere").
+4. On that socket, server to app: `audio_start`, binary 16 kHz 16-bit mono
+   PCM (streamed as it's synthesized), `audio_end`, `tone`, `play_url`,
+   `listen{tone}`, `stop_listening`, `stream_mic{enabled}`, `stop_playback`,
+   `transcript`, `hangup`, `cancel`. App to server: `ringing`, `ready`,
+   `played`, `decline{reason}`, `hangup`, `log{message}`, binary microphone
+   audio.
+5. Barge-in: with `stream_mic` the app streams its mic for the whole call
+   (with echo cancellation). Home Assistant runs its micro VAD while audio
+   plays. When the caller talks over it, it sends `stop_playback` and starts
+   the caller's turn with a 0.6 s pre-roll, then `listen` with `tone: false`.
+   Sensitivity is an integration option (1–5, default 2).
+6. Audio never goes through the relay.
+
+The protocol is specified in the integration repo: `spec/openapi.yaml` (HTTP)
+and `spec/asyncapi.yaml` (WebSocket). `tests/test_spec_contract.py` checks the
+code against them. Keep the spec, the integration and both apps in step.
+
+Sign-in, two ways: **OAuth** with Home Assistant's own login page (IndieAuth
+`client_id` = the Home Assistant origin + `/`, `redirect_uri` =
+`<origin>/api/callback/oauth/redirect`, which forwards to
+`hacallback://auth-callback`, PKCE S256), or **QR pairing** from the
+integration.
+
+### Working conventions
+
+- Commit and push straight to `main` (no PRs so far). CI runs on every push;
+  check it went green.
+- Don't add model names to commits or code. Commits end with a
+  `Co-Authored-By:` trailer.
+- Bump the integration's `manifest.json` version for user-visible changes.
+- Home Assistant APIs move fast. Check against the installed 2026.12 source,
+  not memory (e.g. `async_accept_pipeline_from_satellite(..., context=...)`,
+  `helpers.target`, object selector `fields`).
+
+## This repo
+
+One aiohttp app, `relay.py`, in one Docker container. API in `openapi.yaml`:
+`POST /v1/register` (push token in, relay token out), `POST /v1/call` (relay
+token in, ring), `GET /healthz`.
+
+- Stateless: a relay token is the push token encrypted with AES-GCM under
+  `RELAY_SECRET`.
+- Sends one fixed message only: ring for `call_id` from `caller` for N
+  seconds. At most 10 rings per phone per 10 minutes.
+- APNs VoIP pushes (iOS, iPadOS, visionOS), APNs time-sensitive alerts
+  (macOS), FCM high-priority data messages (Android). It needs outbound HTTP/2
+  for APNs, so it can't run on Cloudflare Workers.
+
+Environment variables: `PUBLIC_URL`, `RELAY_SECRET`, `APNS_TEAM_ID`,
+`APNS_KEY_ID`, `APNS_BUNDLE_ID`, `APNS_PRIVATE_KEY`, `FCM_SERVICE_ACCOUNT`,
+`PORT`. The secret ones can also be given as `<NAME>_FILE`. Never commit
+keys.
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+```
+
+```bash
+pytest
+```
+
+CI (`.github/workflows/test.yml`) runs pytest on Python 3.13 and builds the
+Docker image.
+
+## Status
+
+Stable; no changes since the rename to Callback and the MIT license. Before
+launch (see `README.md`): consider App Attest / Play Integrity on
+`/v1/register`, and deploy with the real bundle id once the placeholder
+`com.example.hacallback` is replaced. The integration can also skip the relay
+and push through APNs directly with the user's own key (the "own app" setup).

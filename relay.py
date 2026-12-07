@@ -4,10 +4,12 @@ Holds the APNs key for the App Store build of the app, so Home Assistant
 servers never need it. It is stateless:
 
 * POST /v1/register   (called by the app)
-      {"voip_token": "<hex>", "sandbox": false}
+      iPhone, iPad, Vision Pro: {"voip_token": "<hex>", "sandbox": false}
+      Mac (native, no CallKit): {"platform": "macos", "device_token": "<hex>", "sandbox": false}
+      Android: {"platform": "android", "fcm_token": "..."}
   -> {"relay_token": "...", "push_url": "https://<relay>/v1/call"}
 
-  The relay token is the phone's VoIP token encrypted (AES-GCM) with
+  The relay token is the phone's push token encrypted (AES-GCM) with
   RELAY_SECRET. The app hands it to Home Assistant instead of the raw token.
 
 * POST /v1/call       (called by Home Assistant)
@@ -20,9 +22,12 @@ The relay only ever sends the fixed call payload, never accepts a raw device
 token for /v1/call, and limits how often each phone can be rung. A leaked
 relay token can therefore only ring that one phone, a few times.
 
-Configuration (environment variables):
+Configuration (environment variables). Configure iOS, Android or both:
   APNS_TEAM_ID, APNS_KEY_ID, APNS_BUNDLE_ID
   APNS_PRIVATE_KEY        contents of the .p8 file (or APNS_PRIVATE_KEY_FILE)
+  FCM_SERVICE_ACCOUNT     Firebase service account JSON with the "Firebase
+                          Cloud Messaging API Admin" role
+                          (or FCM_SERVICE_ACCOUNT_FILE)
   RELAY_SECRET            long random string; changing it invalidates all
                           relay tokens (apps re-register on next launch)
   PUBLIC_URL              e.g. https://relay.example.com (used in push_url)
@@ -53,6 +58,8 @@ _LOGGER = logging.getLogger("assist_call_relay")
 TOKEN_PREFIX = "v1."
 AAD = b"assist-call-relay-v1"
 HEX_RE = re.compile(r"^[0-9a-f]{32,200}$")
+FCM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_:\-]{32,4096}$")
+FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 CALL_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 # Rings per phone: at most CALL_LIMIT within CALL_WINDOW seconds.
@@ -69,33 +76,46 @@ APNS_HOSTS = {
 DEAD_REASONS = {"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"}
 
 
+def _env_or_file(name: str) -> str | None:
+    if value := os.environ.get(name):
+        return value
+    if path := os.environ.get(f"{name}_FILE"):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    return None
+
+
 @dataclass
 class Settings:
-    team_id: str
-    key_id: str
-    bundle_id: str
-    private_key: str
     secret: str
     public_url: str
+    team_id: str = ""
+    key_id: str = ""
+    bundle_id: str = ""
+    private_key: str = ""  # APNs .p8; empty = iOS disabled
+    fcm_service_account: dict | None = None  # empty = Android disabled
+
+    @property
+    def apns_enabled(self) -> bool:
+        return bool(self.private_key)
 
     @classmethod
     def from_env(cls) -> Settings:
-        key = os.environ.get("APNS_PRIVATE_KEY")
-        if not key and (path := os.environ.get("APNS_PRIVATE_KEY_FILE")):
-            with open(path, encoding="utf-8") as f:
-                key = f.read()
         secret = os.environ.get("RELAY_SECRET", "")
         if len(secret) < 32:
             raise SystemExit("RELAY_SECRET must be at least 32 characters")
-        if not key:
-            raise SystemExit("Set APNS_PRIVATE_KEY or APNS_PRIVATE_KEY_FILE")
+        key = _env_or_file("APNS_PRIVATE_KEY")
+        sa = _env_or_file("FCM_SERVICE_ACCOUNT")
+        if not key and not sa:
+            raise SystemExit("Configure APNs (iOS), FCM (Android), or both")
         return cls(
-            team_id=os.environ["APNS_TEAM_ID"],
-            key_id=os.environ["APNS_KEY_ID"],
-            bundle_id=os.environ["APNS_BUNDLE_ID"],
-            private_key=key.strip(),
             secret=secret,
             public_url=os.environ["PUBLIC_URL"].rstrip("/"),
+            team_id=os.environ.get("APNS_TEAM_ID", "") if key else "",
+            key_id=os.environ.get("APNS_KEY_ID", "") if key else "",
+            bundle_id=os.environ.get("APNS_BUNDLE_ID", "") if key else "",
+            private_key=(key or "").strip(),
+            fcm_service_account=json.loads(sa) if sa else None,
         )
 
 
@@ -105,13 +125,16 @@ class TokenBox:
     def __init__(self, secret: str) -> None:
         self._aead = AESGCM(hashlib.sha256(secret.encode()).digest())
 
-    def seal(self, voip_token: str, sandbox: bool) -> str:
+    def seal(self, push_token: str, sandbox: bool, platform: str = "ios") -> str:
         nonce = secrets.token_bytes(12)
-        body = json.dumps({"t": voip_token, "s": sandbox, "i": int(time.time())})
+        body = json.dumps(
+            {"t": push_token, "s": sandbox, "p": platform, "i": int(time.time())}
+        )
         sealed = self._aead.encrypt(nonce, body.encode(), AAD)
         return TOKEN_PREFIX + base64.urlsafe_b64encode(nonce + sealed).decode().rstrip("=")
 
-    def open(self, relay_token: str) -> tuple[str, bool] | None:
+    def open(self, relay_token: str) -> tuple[str, bool, str] | None:
+        """Return (push token, sandbox, platform)."""
         if not relay_token.startswith(TOKEN_PREFIX) or len(relay_token) > 1024:
             return None
         raw = relay_token[len(TOKEN_PREFIX) :]
@@ -120,7 +143,7 @@ class TokenBox:
             body = json.loads(self._aead.decrypt(blob[:12], blob[12:], AAD))
         except (ValueError, InvalidTag):
             return None
-        return body["t"], bool(body["s"])
+        return body["t"], bool(body["s"]), body.get("p", "ios")
 
 
 class RateLimiter:
@@ -164,13 +187,27 @@ class APNs:
             )
         return self._jwt
 
-    async def send(self, device_token: str, sandbox: bool, payload: dict) -> tuple[int, str]:
+    async def send(
+        self, device_token: str, sandbox: bool, payload: dict, mac_alert: bool = False
+    ) -> tuple[int, str]:
+        if mac_alert:
+            # Native macOS has no CallKit / VoIP pushes: ring with a
+            # time-sensitive notification with Answer / Decline buttons.
+            payload = {
+                "aps": {
+                    "alert": {"title": payload["caller"], "body": "Incoming call"},
+                    "sound": "default",
+                    "interruption-level": "time-sensitive",
+                    "category": "ASSIST_CALL",
+                },
+                **payload,
+            }
         resp = await self._client.post(
             f"{APNS_HOSTS[sandbox]}/3/device/{device_token}",
             headers={
                 "authorization": f"bearer {self._token()}",
-                "apns-topic": f"{self._s.bundle_id}.voip",
-                "apns-push-type": "voip",
+                "apns-topic": self._s.bundle_id if mac_alert else f"{self._s.bundle_id}.voip",
+                "apns-push-type": "alert" if mac_alert else "voip",
                 "apns-priority": "10",
                 "apns-expiration": "0",
             },
@@ -184,6 +221,82 @@ class APNs:
             reason = "Unknown"
         if reason in ("ExpiredProviderToken", "InvalidProviderToken"):
             self._jwt = None
+        return resp.status_code, reason
+
+
+class FCM:
+    """Send high-priority data messages through FCM HTTP v1."""
+
+    def __init__(self, service_account: dict, client: httpx.AsyncClient) -> None:
+        self._sa = service_account
+        self._client = client
+        self._token: str | None = None
+        self._token_expiry = 0.0
+
+    async def _access_token(self) -> str:
+        if self._token and time.time() < self._token_expiry - 300:
+            return self._token
+        now = int(time.time())
+        token_uri = self._sa.get("token_uri", "https://oauth2.googleapis.com/token")
+        assertion = jwt.encode(
+            {
+                "iss": self._sa["client_email"],
+                "scope": FCM_SCOPE,
+                "aud": token_uri,
+                "iat": now,
+                "exp": now + 3600,
+            },
+            self._sa["private_key"],
+            algorithm="RS256",
+        )
+        resp = await self._client.post(
+            token_uri,
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion": assertion,
+            },
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        self._token = body["access_token"]
+        self._token_expiry = now + int(body.get("expires_in", 3600))
+        return self._token
+
+    async def send(self, device_token: str, sandbox: bool, payload: dict) -> tuple[int, str]:
+        url = (
+            "https://fcm.googleapis.com/v1/projects/"
+            f"{self._sa['project_id']}/messages:send"
+        )
+        message = {
+            "message": {
+                "token": device_token,
+                # Data-only, so the app's service always handles it, even in
+                # the background. All values must be strings.
+                "data": {k: str(v) for k, v in payload.items()},
+                "android": {"priority": "HIGH", "ttl": "0s"},
+            }
+        }
+        resp = await self._client.post(
+            url,
+            json=message,
+            headers={"authorization": f"Bearer {await self._access_token()}"},
+        )
+        if resp.status_code == 200:
+            return 200, ""
+        try:
+            error = resp.json().get("error", {})
+            codes = [
+                d.get("errorCode")
+                for d in error.get("details", [])
+                if isinstance(d, dict) and d.get("errorCode")
+            ]
+            reason = codes[0] if codes else error.get("status", "Unknown")
+        except ValueError:
+            reason = "Unknown"
+        if resp.status_code == 401:
+            self._token = None
+        if reason in ("UNREGISTERED", "INVALID_ARGUMENT") or resp.status_code == 404:
+            return 410, "Unregistered"
         return resp.status_code, reason
 
 
@@ -205,18 +318,26 @@ async def _json(request: web.Request) -> dict:
     return data
 
 
-def create_app(settings: Settings, apns: APNs | None = None) -> web.Application:
+def create_app(
+    settings: Settings, apns: APNs | None = None, fcm: FCM | None = None
+) -> web.Application:
     app = web.Application(client_max_size=4096)
     box = TokenBox(settings.secret)
     call_limit = RateLimiter(CALL_LIMIT, CALL_WINDOW)
     register_limit = RateLimiter(REGISTER_LIMIT, REGISTER_WINDOW)
 
     async def on_startup(app: web.Application) -> None:
-        if apns is None:
-            app["client"] = httpx.AsyncClient(http2=True, timeout=10)
-            app["apns"] = APNs(settings, app["client"])
-        else:
-            app["apns"] = apns
+        app["client"] = httpx.AsyncClient(http2=True, timeout=10)
+        app["senders"] = {
+            "ios": apns
+            or (APNs(settings, app["client"]) if settings.apns_enabled else None),
+            "android": fcm
+            or (
+                FCM(settings.fcm_service_account, app["client"])
+                if settings.fcm_service_account
+                else None
+            ),
+        }
 
     async def on_cleanup(app: web.Application) -> None:
         if "client" in app:
@@ -226,12 +347,26 @@ def create_app(settings: Settings, apns: APNs | None = None) -> web.Application:
         if not register_limit.allow(_client_ip(request)):
             raise web.HTTPTooManyRequests()
         data = await _json(request)
-        token = str(data.get("voip_token", "")).lower()
-        if not HEX_RE.match(token):
-            raise web.HTTPBadRequest(text="invalid voip_token")
+        platform = data.get("platform", "ios")
+        if platform == "android":
+            token = str(data.get("fcm_token", ""))
+            if not FCM_TOKEN_RE.match(token):
+                raise web.HTTPBadRequest(text="invalid fcm_token")
+            sandbox = False
+        elif platform in ("ios", "macos"):
+            field = "voip_token" if platform == "ios" else "device_token"
+            token = str(data.get(field, "")).lower()
+            if not HEX_RE.match(token):
+                raise web.HTTPBadRequest(text=f"invalid {field}")
+            sandbox = bool(data.get("sandbox", False))
+        else:
+            raise web.HTTPBadRequest(text="invalid platform")
+        sender_platform = "ios" if platform == "macos" else platform
+        if request.app["senders"].get(sender_platform) is None:
+            raise web.HTTPServiceUnavailable(text=f"{platform} is not configured")
         return web.json_response(
             {
-                "relay_token": box.seal(token, bool(data.get("sandbox", False))),
+                "relay_token": box.seal(token, sandbox, platform),
                 "push_url": f"{settings.public_url}/v1/call",
             }
         )
@@ -241,7 +376,10 @@ def create_app(settings: Settings, apns: APNs | None = None) -> web.Application:
         opened = box.open(str(data.get("relay_token", "")))
         if opened is None:
             return web.json_response({"reason": "InvalidRelayToken"}, status=403)
-        device_token, sandbox = opened
+        device_token, sandbox, platform = opened
+        sender = request.app["senders"].get("ios" if platform == "macos" else platform)
+        if sender is None:
+            return web.json_response({"reason": "PlatformDisabled"}, status=503)
 
         call_id = str(data.get("call_id", ""))
         caller = str(data.get("caller", "Home Assistant"))[:64] or "Home Assistant"
@@ -258,15 +396,20 @@ def create_app(settings: Settings, apns: APNs | None = None) -> web.Application:
 
         payload = {"call_id": call_id, "caller": caller, "ring_timeout": ring_timeout}
         try:
-            status, reason = await request.app["apns"].send(device_token, sandbox, payload)
+            if platform == "macos":
+                status, reason = await sender.send(
+                    device_token, sandbox, payload, mac_alert=True
+                )
+            else:
+                status, reason = await sender.send(device_token, sandbox, payload)
         except httpx.HTTPError as err:
-            _LOGGER.warning("APNs connection failed: %s", err)
-            return web.json_response({"reason": "ApnsUnavailable"}, status=502)
+            _LOGGER.warning("%s push failed: %s", platform, err)
+            return web.json_response({"reason": "PushServiceUnavailable"}, status=502)
         if status == 200:
             return web.json_response({"ok": True})
         if status == 410 or reason in DEAD_REASONS:
             return web.json_response({"reason": "Unregistered"}, status=410)
-        _LOGGER.warning("APNs rejected push: %s %s", status, reason)
+        _LOGGER.warning("%s push rejected: %s %s", platform, status, reason)
         return web.json_response({"reason": reason}, status=502)
 
     async def health(request: web.Request) -> web.Response:

@@ -1,0 +1,109 @@
+openapi: 3.1.0
+info:
+  title: Assist Call – push relay API
+  version: 1.0.0
+  description: |
+    The relay holds the publisher's APNs key and Firebase credentials so
+    neither ships with the apps or Home Assistant. It is stateless: relay
+    tokens are push tokens encrypted with the relay's secret.
+servers:
+  - url: https://relay.example.com
+paths:
+  /v1/register:
+    post:
+      operationId: register
+      summary: Turn a phone's push token into a relay token (called by the app)
+      description: Rate limited to 30 requests per client IP per hour.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - title: iPhone, iPad, Vision Pro
+                  type: object
+                  required: [voip_token]
+                  properties:
+                    platform: { type: string, const: ios, default: ios }
+                    voip_token: { type: string, pattern: "^[0-9a-f]{32,200}$" }
+                    sandbox: { type: boolean, default: false }
+                - title: Mac (native, rung with a time-sensitive notification)
+                  type: object
+                  required: [platform, device_token]
+                  properties:
+                    platform: { type: string, const: macos }
+                    device_token: { type: string, pattern: "^[0-9a-f]{32,200}$" }
+                    sandbox: { type: boolean, default: false }
+                - title: Android
+                  type: object
+                  required: [platform, fcm_token]
+                  properties:
+                    platform: { type: string, const: android }
+                    fcm_token: { type: string, pattern: "^[A-Za-z0-9_:\\-]{32,4096}$" }
+      responses:
+        "200":
+          description: Pass both values to Home Assistant's device registration.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [relay_token, push_url]
+                properties:
+                  relay_token: { type: string, maxLength: 1024 }
+                  push_url: { type: string, format: uri }
+        "400": { description: Invalid token or platform }
+        "429": { description: Too many registrations from this IP }
+        "503": { description: That platform is not configured on this relay }
+  /v1/call:
+    post:
+      operationId: call
+      summary: Ring a phone (called by Home Assistant)
+      description: |
+        Sends exactly one push, with only these fields. Each phone can be
+        rung at most 10 times per 10 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [relay_token, call_id]
+              properties:
+                relay_token: { type: string }
+                call_id: { type: string, pattern: "^[0-9a-f]{32}$" }
+                caller: { type: string, maxLength: 64, default: Home Assistant }
+                ring_timeout: { type: integer, minimum: 10, maximum: 120, default: 30 }
+      responses:
+        "200":
+          description: Push accepted by Apple / Google
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { const: true } } }
+        "400": { description: Invalid call_id or body }
+        "403":
+          description: Not a valid relay token
+          content: { application/json: { schema: { $ref: "#/components/schemas/Reason" } } }
+        "410":
+          description: The phone's push token is dead; it must register again
+          content: { application/json: { schema: { $ref: "#/components/schemas/Reason" } } }
+        "429":
+          description: This phone was rung too often
+          content: { application/json: { schema: { $ref: "#/components/schemas/Reason" } } }
+        "502":
+          description: Apple / Google rejected the push or could not be reached
+          content: { application/json: { schema: { $ref: "#/components/schemas/Reason" } } }
+        "503":
+          description: The phone's platform is not configured on this relay
+          content: { application/json: { schema: { $ref: "#/components/schemas/Reason" } } }
+  /healthz:
+    get:
+      operationId: health
+      responses:
+        "200": { description: ok, content: { text/plain: { schema: { type: string } } } }
+components:
+  schemas:
+    Reason:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, examples: [InvalidRelayToken, Unregistered, TooManyCalls] }

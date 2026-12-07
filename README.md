@@ -74,3 +74,7 @@ Push tokens are not public, but consider requiring
 [App Attest](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity)
 (Apple) and [Play Integrity](https://developer.android.com/google/play/integrity)
 (Android) on `/v1/register`, so only your genuine apps can register.
+
+## License
+
+[MIT](LICENSE)

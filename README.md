@@ -1,6 +1,6 @@
 # Callback push relay
 
-Rings phones for [Callback](https://github.com/your-github-user/ha-callback)
+Rings phones for [Callback](https://github.com/ha-callback/integration)
 on behalf of Home Assistant servers, so the publisher's Apple and Firebase keys
 never ship with the apps or the integration.
 

@@ -1,4 +1,4 @@
-"""Assist Call push relay.
+"""Callback push relay.
 
 Holds the APNs key for the App Store build of the app, so Home Assistant
 servers never need it. It is stateless:
@@ -53,10 +53,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import httpx
 import jwt
 
-_LOGGER = logging.getLogger("assist_call_relay")
+_LOGGER = logging.getLogger("callback_relay")
 
 TOKEN_PREFIX = "v1."
-AAD = b"assist-call-relay-v1"
+AAD = b"ha-callback-relay-v1"
 HEX_RE = re.compile(r"^[0-9a-f]{32,200}$")
 FCM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_:\-]{32,4096}$")
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
@@ -198,7 +198,7 @@ class APNs:
                     "alert": {"title": payload["caller"], "body": "Incoming call"},
                     "sound": "default",
                     "interruption-level": "time-sensitive",
-                    "category": "ASSIST_CALL",
+                    "category": "HA_CALLBACK",
                 },
                 **payload,
             }

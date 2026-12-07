@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Assist Call – push relay API
+  title: Callback – push relay API
   version: 1.0.0
   description: |
     The relay holds the publisher's APNs key and Firebase credentials so

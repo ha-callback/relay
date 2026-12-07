@@ -1,6 +1,6 @@
-# Assist Call push relay
+# Callback push relay
 
-Rings phones for [Assist Call](https://github.com/your-github-user/assist-call-ha)
+Rings phones for [Callback](https://github.com/your-github-user/ha-callback)
 on behalf of Home Assistant servers, so the publisher's Apple and Firebase keys
 never ship with the apps or the integration.
 
@@ -27,7 +27,7 @@ Fly.io, a VPS behind Caddy, etc. (Cloudflare Workers can't be used, because
 APNs requires outbound HTTP/2.)
 
 ```bash
-docker build -t assist-call-relay .
+docker build -t ha-callback-relay .
 ```
 
 | Variable | Value |

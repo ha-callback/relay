@@ -24,7 +24,7 @@ def settings() -> Settings:
     return Settings(
         team_id="ABCDE12345",
         key_id="KEY1234567",
-        bundle_id="com.example.assistcall",
+        bundle_id="com.example.hacallback",
         private_key="unused",
         secret="x" * 40,
         public_url="https://relay.example.com",

@@ -18,4 +18,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t assist-call-relay .
+      - run: docker build -t ha-callback-relay .

@@ -1,0 +1,4 @@
+aiohttp==3.13.3
+httpx[http2]==0.28.1
+PyJWT==2.10.1
+cryptography==46.0.5

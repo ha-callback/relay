@@ -100,8 +100,20 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest
 ```
 
-CI (`.github/workflows/test.yml`) runs pytest on Python 3.13 and builds the
-Docker image.
+CI (`.github/workflows/test.yml`) runs pytest on Python 3.13, then builds
+the image for linux/amd64, arm64 and arm/v7 and, on main, publishes it to
+`ghcr.io/ha-callback/relay` (`latest`, `sha-<commit>`). The repo is private,
+so the package is too: pulling needs `docker login ghcr.io`. arm/v7 compiles
+cffi (no wheel), so the Dockerfile installs gcc there in a build stage only.
+
+Self-hosting (the user's plan, 2026-12-08): a Raspberry Pi 4 with Docker,
+behind nginx, with Cloudflare proxied DNS and port 443 open. `compose.yaml`
+runs the relay on 127.0.0.1:8080 with keys from `./secrets` (a missing file
+turns that platform off) and `CLIENT_IP_HEADER=X-Real-IP`.
+`deploy/nginx/callback-relay.conf` needs Cloudflare's origin certificate and
+Authenticated Origin Pulls, and drops anything not from Cloudflare's ranges
+(`deploy/nginx/update-cloudflare-ips.sh` writes them). Tested locally with
+nginx 1.22 (Raspberry Pi OS's version) and fake Cloudflare certificates.
 
 ## Status
 

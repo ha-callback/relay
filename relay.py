@@ -32,6 +32,9 @@ Configuration (environment variables). Configure iOS, Android or both:
                           relay tokens (apps re-register on next launch)
   PUBLIC_URL              e.g. https://relay.example.com (used in push_url)
   PORT                    default 8080
+  CLIENT_IP_HEADER        header with the real client IP set by your proxy,
+                          e.g. CF-Connecting-IP behind a Cloudflare Tunnel
+                          (default: the first X-Forwarded-For hop)
 """
 
 from __future__ import annotations
@@ -80,6 +83,10 @@ def _env_or_file(name: str) -> str | None:
     if value := os.environ.get(name):
         return value
     if path := os.environ.get(f"{name}_FILE"):
+        if not os.path.exists(path):
+            # e.g. only one platform's key in a mounted secrets folder.
+            _LOGGER.warning("%s_FILE: %s doesn't exist; ignoring it", name, path)
+            return None
         with open(path, encoding="utf-8") as f:
             return f.read()
     return None
@@ -301,6 +308,10 @@ class FCM:
 
 
 def _client_ip(request: web.Request) -> str:
+    # Behind a proxy that sets a trusted client IP header (Cloudflare Tunnel:
+    # CF-Connecting-IP), use only that: other headers can be made up.
+    if header := os.environ.get("CLIENT_IP_HEADER"):
+        return request.headers.get(header, "").strip() or (request.remote or "?")
     # Behind a load balancer the first X-Forwarded-For hop is the client.
     fwd = request.headers.get("X-Forwarded-For", "")
     return fwd.split(",")[0].strip() or (request.remote or "?")
@@ -425,4 +436,13 @@ def create_app(
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    web.run_app(create_app(Settings.from_env()), port=int(os.environ.get("PORT", "8080")))
+    settings = Settings.from_env()
+    _LOGGER.info(
+        "Apple: %s, Android: %s, public URL: %s",
+        f"on ({settings.bundle_id})" if settings.apns_enabled else "off",
+        f"on ({settings.fcm_service_account['project_id']})"
+        if settings.fcm_service_account
+        else "off",
+        settings.public_url,
+    )
+    web.run_app(create_app(settings), port=int(os.environ.get("PORT", "8080")))

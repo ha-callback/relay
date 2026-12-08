@@ -1,0 +1,28 @@
+# Run the relay with Docker Compose, e.g. on a Raspberry Pi behind nginx
+# (see README, "Raspberry Pi behind nginx and Cloudflare"):
+#
+#   cp .env.example .env            # then fill it in
+#   mkdir -p secrets                # apns_key.p8 and/or fcm_service_account.json
+#   docker compose pull && docker compose up -d
+#
+# Keys are read from files in ./secrets, so they don't show up in
+# `docker inspect`. A missing file turns that platform (Apple or Android) off.
+
+services:
+  relay:
+    image: ghcr.io/ha-callback/relay:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APNS_PRIVATE_KEY_FILE: /run/secrets/apns_key.p8
+      FCM_SERVICE_ACCOUNT_FILE: /run/secrets/fcm_service_account.json
+      # nginx passes the visitor's address (from Cloudflare) in this header.
+      CLIENT_IP_HEADER: X-Real-IP
+    volumes:
+      - ./secrets:/run/secrets:ro
+    ports:
+      # Only this machine (nginx) can reach it.
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

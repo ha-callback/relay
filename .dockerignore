@@ -1,2 +1,4 @@
-test_relay.py
-__pycache__
+# Only requirements.txt and relay.py go into the image.
+*
+!requirements.txt
+!relay.py

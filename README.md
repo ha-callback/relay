@@ -22,12 +22,16 @@ API: [`openapi.yaml`](openapi.yaml).
 
 ## Deploy
 
-It is a single Docker container. Any HTTPS host works: Google Cloud Run,
-Fly.io, a VPS behind Caddy, etc. (Cloudflare Workers can't be used, because
-APNs requires outbound HTTP/2.)
+It is a single Docker container: `ghcr.io/ha-callback/relay`, built for x86
+and Raspberry Pis (64- and 32-bit) on every push to `main`. Any HTTPS host
+works: a Raspberry Pi at home (below), Google Cloud Run, Fly.io, a VPS
+behind Caddy, etc. (Cloudflare Workers can't be used, because APNs requires
+outbound HTTP/2.)
+
+To build it yourself instead:
 
 ```bash
-docker build -t ha-callback-relay .
+docker build -t ghcr.io/ha-callback/relay:latest .
 ```
 
 | Variable | Value |
@@ -44,6 +48,85 @@ plain environment files.
 
 `GET /healthz` is the health check. The rate limiter is in memory, so run
 one instance, or move it to Redis before scaling out.
+
+Behind a proxy, set `CLIENT_IP_HEADER` to the header your proxy fills in
+with the visitor's address (`X-Real-IP` with the nginx setup below,
+`CF-Connecting-IP` straight behind Cloudflare). Without it the relay uses
+the first `X-Forwarded-For` address, which callers can make up.
+
+### Raspberry Pi behind nginx and Cloudflare
+
+Cloudflare (proxied DNS) → port 443 on your router → nginx on the Pi → the
+relay container, which only listens on the Pi itself. nginx accepts only
+Cloudflare: its client certificate (Authenticated Origin Pulls) and its IP
+ranges. Files: [`compose.yaml`](compose.yaml), [`.env.example`](.env.example),
+[`deploy/nginx/`](deploy/nginx).
+
+1. **Docker** on the Pi (64- or 32-bit Raspberry Pi OS), following
+   [Docker's Debian guide](https://docs.docker.com/engine/install/debian/).
+2. **The relay.** Make a folder with `compose.yaml` and `.env` (from
+   `.env.example`; fill it in), and a `secrets` folder with `apns_key.p8`
+   (Apple) and/or `fcm_service_account.json` (Android). While this
+   repository is private, log in to GitHub's registry first with a token
+   that has `read:packages`:
+
+   ```bash
+   docker login ghcr.io -u <your GitHub username>
+   ```
+
+   ```bash
+   docker compose pull && docker compose up -d
+   ```
+
+   ```bash
+   curl -s http://127.0.0.1:8080/healthz
+   ```
+
+   `docker compose logs relay` shows which platforms are on.
+3. **Cloudflare** (your domain's dashboard):
+   - DNS: an `A` record for the relay's hostname pointing at your home IP,
+     **Proxied**. (A changing home IP needs a dynamic DNS updater.)
+   - SSL/TLS → Overview: **Full (strict)**.
+   - SSL/TLS → Origin Server → **Create certificate** for the hostname. Save
+     it on the Pi as `/etc/ssl/cloudflare/relay.pem` and the key as
+     `relay.key` (`chmod 600`).
+   - SSL/TLS → Origin Server → turn on **Authenticated Origin Pulls**, and
+     save [Cloudflare's origin pull CA](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/zone-level/)
+     as `/etc/ssl/cloudflare/origin-pull-ca.pem`.
+4. **Router**: forward TCP port 443 to the Pi.
+5. **nginx** on the Pi:
+
+   ```bash
+   sudo apt install nginx
+   ```
+
+   Copy `deploy/nginx/callback-relay.conf` to
+   `/etc/nginx/sites-available/callback-relay`, set `server_name` to the
+   relay's hostname, and enable it:
+
+   ```bash
+   sudo ln -s /etc/nginx/sites-available/callback-relay /etc/nginx/sites-enabled/
+   ```
+
+   Then fetch Cloudflare's IP ranges (this also checks and reloads nginx).
+   Run it again monthly, e.g. from root's crontab:
+
+   ```bash
+   sudo sh deploy/nginx/update-cloudflare-ips.sh
+   ```
+
+6. **Check** from anywhere:
+
+   ```bash
+   curl -s https://relay.example.com/healthz
+   ```
+
+7. **Use it**: set up Callback in Home Assistant for the App Store app, and
+   put the relay's address in the integration's options ("Push relay").
+   With your own keys ("My own build of the app") Home Assistant pushes
+   directly and doesn't use a relay.
+
+Update it with `docker compose pull && docker compose up -d`.
 
 ### Apple key
 

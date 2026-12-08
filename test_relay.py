@@ -190,3 +190,32 @@ async def test_macos_register_and_call(client) -> None:
     resp = await client.post("/v1/call", json={"relay_token": relay_token, "call_id": "4" * 32})
     assert resp.status == 200
     assert client.apns.sent[-1][-1] == "mac"
+
+
+def _request(**headers: str):
+    from aiohttp.test_utils import make_mocked_request
+
+    return make_mocked_request("POST", "/v1/register", headers=headers)
+
+
+def test_client_ip_defaults_to_first_forwarded_hop(monkeypatch) -> None:
+    from relay import _client_ip
+
+    monkeypatch.delenv("CLIENT_IP_HEADER", raising=False)
+    assert _client_ip(_request(**{"X-Forwarded-For": "1.2.3.4, 10.0.0.1"})) == "1.2.3.4"
+
+
+def test_client_ip_header_is_used_when_configured(monkeypatch) -> None:
+    from relay import _client_ip
+
+    monkeypatch.setenv("CLIENT_IP_HEADER", "CF-Connecting-IP")
+    request = _request(**{"CF-Connecting-IP": "5.6.7.8", "X-Forwarded-For": "1.2.3.4"})
+    assert _client_ip(request) == "5.6.7.8"
+
+
+def test_missing_key_file_turns_that_platform_off(monkeypatch, tmp_path) -> None:
+    from relay import _env_or_file
+
+    monkeypatch.delenv("APNS_PRIVATE_KEY", raising=False)
+    monkeypatch.setenv("APNS_PRIVATE_KEY_FILE", str(tmp_path / "missing.p8"))
+    assert _env_or_file("APNS_PRIVATE_KEY") is None

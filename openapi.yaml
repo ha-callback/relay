@@ -100,8 +100,111 @@ paths:
       operationId: health
       responses:
         "200": { description: ok, content: { text/plain: { schema: { type: string } } } }
+  /stats:
+    get:
+      operationId: statsPage
+      summary: What the relay has done, as a web page
+      description: |
+        Only when STATS_PASSWORD is set; HTTP Basic auth, any user name.
+        Counts and timings only. Ten wrong passwords per client IP lock it
+        out for 10 minutes.
+      security: [{ stats: [] }]
+      responses:
+        "200": { description: The page, content: { text/html: { schema: { type: string } } } }
+        "401": { description: Missing or wrong password }
+        "404": { description: Stats are off (no STATS_PASSWORD) }
+        "429": { description: Too many wrong passwords from this IP }
+  /stats.json:
+    get:
+      operationId: stats
+      summary: The same stats as JSON
+      security: [{ stats: [] }]
+      parameters:
+        - name: day
+          in: query
+          description: Which day to break down (YYYY-MM-DD, in STATS_TIMEZONE). Default today.
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Counts. Days and hours are in STATS_TIMEZONE.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [platforms, started, uptime_seconds, counting_since, timezone,
+                  totals, rings_per_day, push_times, day]
+                properties:
+                  platforms:
+                    type: object
+                    properties: { apple: { type: boolean }, android: { type: boolean } }
+                  started: { type: string, format: date-time, description: When the relay last started }
+                  uptime_seconds: { type: integer }
+                  counting_since: { type: string, format: date-time, nullable: true }
+                  timezone: { type: string, example: Europe/London }
+                  totals:
+                    type: object
+                    properties:
+                      registrations: { $ref: "#/components/schemas/RegistrationCounts" }
+                      rings: { $ref: "#/components/schemas/RingCounts" }
+                      phones_rung: { type: integer, description: Distinct phones rung }
+                  rings_per_day:
+                    description: date (YYYY-MM-DD) → rings sent, the last 30 days
+                    type: object
+                    additionalProperties: { type: integer }
+                  push_times: { $ref: "#/components/schemas/PushTimes" }
+                  day:
+                    type: object
+                    properties:
+                      date: { type: string, format: date }
+                      registrations: { $ref: "#/components/schemas/RegistrationCounts" }
+                      rings: { $ref: "#/components/schemas/RingCounts" }
+                      rejections:
+                        description: platform → Apple / Google reason → count
+                        type: object
+                        additionalProperties: { type: object, additionalProperties: { type: integer } }
+                      phones_rung: { type: integer }
+                      push_times: { $ref: "#/components/schemas/PushTimes" }
+                      rings_per_hour:
+                        description: hour ("00"–"23", up to now for today) → platform → rings sent
+                        type: object
+                        additionalProperties: { type: object, additionalProperties: { type: integer } }
+        "400": { description: day isn't a date }
+        "401": { description: Missing or wrong password }
+        "404": { description: Stats are off (no STATS_PASSWORD) }
+        "429": { description: Too many wrong passwords from this IP }
 components:
+  securitySchemes:
+    stats:
+      type: http
+      scheme: basic
+      description: Any user name; the password is STATS_PASSWORD.
   schemas:
+    RegistrationCounts:
+      description: platform (ios, macos, android, unknown) → outcome → count
+      type: object
+      additionalProperties:
+        type: object
+        additionalProperties: { type: integer }
+        propertyNames: { enum: [registered, invalid, rate_limited, platform_off] }
+    RingCounts:
+      description: platform → outcome → count
+      type: object
+      additionalProperties:
+        type: object
+        additionalProperties: { type: integer }
+        propertyNames:
+          enum: [sent, unregistered, rate_limited, rejected, unreachable,
+            platform_off, invalid_relay_token, invalid]
+    PushTimes:
+      description: platform → timing of the last 500 accepted pushes
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          pushes: { type: integer }
+          median_ms: { type: integer }
+          p95_ms: { type: integer }
+          max_ms: { type: integer }
     Reason:
       type: object
       required: [reason]

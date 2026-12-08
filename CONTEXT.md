@@ -77,7 +77,16 @@ integration.
 
 One aiohttp app, `relay.py`, in one Docker container. API in `openapi.yaml`:
 `POST /v1/register` (push token in, relay token out), `POST /v1/call` (relay
-token in, ring), `GET /healthz`.
+token in, ring), `GET /healthz`, and `GET /stats` (page) / `/stats.json`
+when `STATS_PASSWORD` is set (HTTP Basic, any user name; 10 wrong passwords
+per IP lock it for 10 minutes). `Stats` keeps counts and timings in SQLite
+(`STATS_DB`, in memory without it; WAL; pruned after 400 days): counts per
+15-minute bucket by kind / platform / outcome (so any `STATS_TIMEZONE` lines
+up with hours), push times, and distinct phones as an HMAC of the push token
+keyed from `RELAY_SECRET`. Never tokens, IPs, call ids or callers. The page
+(no JS, strict CSP) shows totals, rings per day for 30 days (click a day, or
+`?day=YYYY-MM-DD`), and the chosen day's tables plus rings by hour stacked
+by platform (iPhone blue, Mac purple, Android green).
 
 - Stateless: a relay token is the push token encrypted with AES-GCM under
   `RELAY_SECRET`.
@@ -89,7 +98,9 @@ token in, ring), `GET /healthz`.
 
 Environment variables: `PUBLIC_URL`, `RELAY_SECRET`, `APNS_TEAM_ID`,
 `APNS_KEY_ID`, `APNS_BUNDLE_ID`, `APNS_PRIVATE_KEY`, `FCM_SERVICE_ACCOUNT`,
-`PORT`. The secret ones can also be given as `<NAME>_FILE`. Never commit
+`PORT`, `STATS_PASSWORD` (optional, 16+ characters), `STATS_DB`,
+`STATS_TIMEZONE`. The secret ones can
+also be given as `<NAME>_FILE`. Never commit
 keys.
 
 ```bash

@@ -24,7 +24,8 @@ ENV PATH=/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080
-# Not root, and nothing to write, so it runs with a read-only filesystem.
+# Not root, with a read-only filesystem. The only thing it writes is the
+# optional stats database (STATS_DB), on a volume.
 USER 65532:65532
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

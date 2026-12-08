@@ -219,3 +219,299 @@ def test_missing_key_file_turns_that_platform_off(monkeypatch, tmp_path) -> None
     monkeypatch.delenv("APNS_PRIVATE_KEY", raising=False)
     monkeypatch.setenv("APNS_PRIVATE_KEY_FILE", str(tmp_path / "missing.p8"))
     assert _env_or_file("APNS_PRIVATE_KEY") is None
+
+
+# --- Stats -----------------------------------------------------------------
+
+STATS_PASSWORD = "p" * 20
+
+
+def _auth(password: str = STATS_PASSWORD) -> dict:
+    import base64
+
+    return {"Authorization": "Basic " + base64.b64encode(f"me:{password}".encode()).decode()}
+
+
+@pytest.fixture
+async def stats_client(aiohttp_client, settings):
+    settings.stats_password = STATS_PASSWORD
+    apns, fcm = FakeSender(), FakeSender()
+    c = await aiohttp_client(create_app(settings, apns, fcm))
+    c.apns, c.fcm = apns, fcm
+    return c
+
+
+async def _ring(client, relay_token: str, call_id: str = "5" * 32):
+    return await client.post("/v1/call", json={"relay_token": relay_token, "call_id": call_id})
+
+
+async def _stats(client, query: str = "") -> dict:
+    resp = await client.get(f"/stats.json{query}", headers=_auth())
+    assert resp.status == 200
+    return await resp.json()
+
+
+async def test_stats_are_off_without_a_password(client) -> None:
+    resp = await client.get("/stats.json", headers=_auth())
+    assert resp.status == 404
+
+
+async def test_stats_page_is_off_without_a_password(client) -> None:
+    resp = await client.get("/stats", headers=_auth())
+    assert resp.status == 404
+
+
+async def test_stats_ask_for_the_password(stats_client) -> None:
+    resp = await stats_client.get("/stats")
+    assert resp.status == 401
+    assert resp.headers["WWW-Authenticate"].startswith("Basic ")
+
+
+async def test_stats_refuse_a_wrong_password(stats_client) -> None:
+    resp = await stats_client.get("/stats.json", headers=_auth("wrong" * 4))
+    assert resp.status == 401
+
+
+async def test_stats_stop_answering_after_many_wrong_passwords(stats_client) -> None:
+    for _ in range(10):
+        await stats_client.get("/stats.json", headers=_auth("wrong" * 4))
+    resp = await stats_client.get("/stats.json", headers=_auth())
+    assert resp.status == 429
+
+
+async def test_stats_count_registrations(stats_client) -> None:
+    await _register(stats_client)
+    assert (await _stats(stats_client))["totals"]["registrations"] == {"ios": {"registered": 1}}
+
+
+async def test_stats_count_invalid_registrations(stats_client) -> None:
+    await stats_client.post("/v1/register", json={"voip_token": "not-hex"})
+    assert (await _stats(stats_client))["totals"]["registrations"] == {"ios": {"invalid": 1}}
+
+
+async def test_stats_count_rings_sent(stats_client) -> None:
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client))["totals"]["rings"] == {"ios": {"sent": 1}}
+
+
+async def test_stats_count_todays_rings(stats_client) -> None:
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client))["day"]["rings"] == {"ios": {"sent": 1}}
+
+
+async def test_stats_count_rings_sent_per_day(stats_client) -> None:
+    from datetime import UTC, datetime
+
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    days = (await _stats(stats_client))["rings_per_day"]
+    assert days[datetime.now(UTC).date().isoformat()] == 1
+
+
+async def test_stats_count_rings_sent_per_hour(stats_client) -> None:
+    from datetime import UTC, datetime
+
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    hours = (await _stats(stats_client))["day"]["rings_per_hour"]
+    assert hours[f"{datetime.now(UTC).hour:02d}"] == {"ios": 1}
+
+
+async def test_stats_count_each_phone_once(stats_client) -> None:
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client))["totals"]["phones_rung"] == 1
+
+
+async def test_stats_count_dead_phones(stats_client) -> None:
+    reg = await _register(stats_client)
+    stats_client.apns.status = (400, "BadDeviceToken")
+    await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client))["totals"]["rings"] == {"ios": {"unregistered": 1}}
+
+
+async def test_stats_keep_why_apple_refused(stats_client) -> None:
+    reg = await _register(stats_client)
+    stats_client.apns.status = (400, "TopicDisallowed")
+    await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client))["day"]["rejections"] == {"ios": {"TopicDisallowed": 1}}
+
+
+async def test_stats_count_invalid_relay_tokens(stats_client) -> None:
+    await _ring(stats_client, "v1.AAAA")
+    assert (await _stats(stats_client))["totals"]["rings"] == {"unknown": {"invalid_relay_token": 1}}
+
+
+async def test_stats_count_rate_limited_rings(stats_client) -> None:
+    reg = await _register(stats_client)
+    for _ in range(11):
+        await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client))["totals"]["rings"]["ios"]["rate_limited"] == 1
+
+
+async def test_stats_time_pushes(stats_client) -> None:
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client))["push_times"]["ios"]["pushes"] == 1
+
+
+async def test_stats_say_which_platforms_are_on(stats_client) -> None:
+    assert (await _stats(stats_client))["platforms"] == {"apple": True, "android": True}
+
+
+async def test_stats_show_the_chosen_day(stats_client) -> None:
+    assert (await _stats(stats_client, "?day=2026-11-30"))["day"]["date"] == "2026-11-30"
+
+
+async def test_stats_chosen_day_has_its_own_counts(stats_client) -> None:
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    assert (await _stats(stats_client, "?day=2020-01-01"))["day"]["rings"] == {}
+
+
+async def test_stats_refuse_a_malformed_day(stats_client) -> None:
+    resp = await stats_client.get("/stats.json?day=yesterday", headers=_auth())
+    assert resp.status == 400
+
+
+async def test_stats_never_contain_tokens_or_callers(stats_client) -> None:
+    reg = await _register(stats_client)
+    await stats_client.post(
+        "/v1/call", json={"relay_token": reg["relay_token"], "call_id": "6" * 32, "caller": "Front door"}
+    )
+    for path in ("/stats", "/stats.json"):
+        text = await (await stats_client.get(path, headers=_auth())).text()
+        assert TOKEN not in text
+        assert reg["relay_token"] not in text
+        assert "Front door" not in text
+        assert "6" * 32 not in text
+
+
+async def test_stats_page_shows_rings_sent(stats_client) -> None:
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    text = await (await stats_client.get("/stats", headers=_auth())).text()
+    assert "<b>1</b>rings sent" in text
+
+
+async def test_stats_page_links_each_day(stats_client) -> None:
+    from datetime import UTC, datetime
+
+    text = await (await stats_client.get("/stats", headers=_auth())).text()
+    assert f"href='?day={datetime.now(UTC).date().isoformat()}'" in text
+
+
+async def test_stats_page_is_not_cached(stats_client) -> None:
+    resp = await stats_client.get("/stats", headers=_auth())
+    assert resp.headers["Cache-Control"] == "no-store"
+
+
+class Clock:
+    def __init__(self, now: float = 1_796_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_stats_survive_a_restart(tmp_path) -> None:
+    from relay import Stats
+
+    path = str(tmp_path / "stats.sqlite3")
+    first = Stats(path, key="k")
+    first.sent("ios", TOKEN, 0.2)
+    first.close()
+    assert Stats(path, key="k").snapshot()["totals"]["rings"] == {"ios": {"sent": 1}}
+
+
+def test_stats_file_has_no_push_tokens(tmp_path) -> None:
+    from relay import Stats
+
+    path = tmp_path / "stats.sqlite3"
+    stats = Stats(str(path), key="k")
+    stats.sent("ios", TOKEN, 0.2)
+    stats.close()
+    assert TOKEN.encode() not in b"".join(p.read_bytes() for p in tmp_path.iterdir())
+
+
+def test_stats_forget_what_is_older_than_they_keep() -> None:
+    from relay import Stats
+
+    clock = Clock()
+    stats = Stats(clock=clock, keep_days=10)
+    stats.sent("ios", TOKEN, 0.2)
+    clock.now += 11 * 86400
+    stats.registered("ios", "registered")
+    assert stats.snapshot()["totals"]["rings"] == {}
+
+
+def test_stats_hours_follow_the_time_zone() -> None:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from relay import Stats
+
+    # 23:30 UTC is 10:30 the next day in Sydney (summer time).
+    clock = Clock(datetime(2026, 12, 8, 23, 30, tzinfo=UTC).timestamp())
+    stats = Stats(clock=clock)
+    stats.sent("ios", TOKEN, 0.2)
+    day = stats.snapshot(ZoneInfo("Australia/Sydney"))["day"]
+    assert (day["date"], day["rings_per_hour"]["10"]) == ("2026-12-09", {"ios": 1})
+
+
+def test_stats_hours_stop_at_the_current_hour_today() -> None:
+    from datetime import UTC, datetime
+
+    from relay import Stats
+
+    stats = Stats(clock=Clock(datetime(2026, 12, 9, 5, 10, tzinfo=UTC).timestamp()))
+    assert list(stats.snapshot()["day"]["rings_per_hour"]) == ["00", "01", "02", "03", "04", "05"]
+
+
+def test_stats_show_thirty_days() -> None:
+    from relay import Stats
+
+    assert len(Stats().snapshot()["rings_per_day"]) == 30
+
+
+def test_percentile_is_nearest_rank() -> None:
+    from relay import _percentile
+
+    assert _percentile([0.1, 0.2, 0.3, 0.4], 50) == 0.2
+
+
+def test_short_stats_password_is_refused(monkeypatch) -> None:
+    from relay import _stats_password
+
+    monkeypatch.setenv("STATS_PASSWORD", "short")
+    with pytest.raises(SystemExit):
+        _stats_password()
+
+
+def test_unknown_stats_time_zone_is_refused(monkeypatch) -> None:
+    from relay import _stats_timezone
+
+    monkeypatch.setenv("STATS_TIMEZONE", "Mars/Olympus")
+    with pytest.raises(SystemExit):
+        _stats_timezone()
+
+
+def test_stats_hours_split_by_platform() -> None:
+    from datetime import UTC, datetime
+
+    from relay import Stats
+
+    stats = Stats(clock=Clock(datetime(2026, 12, 9, 5, 10, tzinfo=UTC).timestamp()))
+    stats.sent("ios", TOKEN, 0.2)
+    stats.sent("android", "fcm-token", 0.2)
+    assert stats.snapshot()["day"]["rings_per_hour"]["05"] == {"ios": 1, "android": 1}
+
+
+async def test_stats_page_colours_hours_by_platform(stats_client) -> None:
+    reg = await _register(stats_client)
+    await _ring(stats_client, reg["relay_token"])
+    text = await (await stats_client.get("/stats", headers=_auth())).text()
+    assert "<span class='seg ios'" in text

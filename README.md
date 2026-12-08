@@ -41,6 +41,9 @@ docker build -t ghcr.io/ha-callback/relay:latest .
 | `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_BUNDLE_ID` | Apple: your Team ID, the APNs key's ID, the app's bundle ID. |
 | `APNS_PRIVATE_KEY` | Contents of the APNs `.p8` key (or `APNS_PRIVATE_KEY_FILE`). |
 | `FCM_SERVICE_ACCOUNT` | Firebase service account JSON with the *Firebase Cloud Messaging API Admin* role (or `FCM_SERVICE_ACCOUNT_FILE`). |
+| `STATS_PASSWORD` | Optional, 16+ characters (or `STATS_PASSWORD_FILE`). Turns on the stats page; see below. |
+| `STATS_DB` | Optional. Where to keep the stats, e.g. `/data/stats.sqlite3`. Without it they're kept in memory. |
+| `STATS_TIMEZONE` | Optional. Time zone for the stats page's days and hours, e.g. `Europe/London`. Default UTC. |
 
 Configure Apple, Android or both. A platform without credentials answers
 `503` at registration. Keep the keys in your host's secret store, not in
@@ -48,6 +51,36 @@ plain environment files.
 
 `GET /healthz` is the health check. The rate limiter is in memory, so run
 one instance, or move it to Redis before scaling out.
+
+### Stats
+
+With `STATS_PASSWORD` set, `https://<relay>/stats` shows what the relay has
+done, and `/stats.json` gives the same numbers as JSON.
+Your browser asks for a user name and password: any user name, and
+`STATS_PASSWORD`. Ten wrong passwords from one address lock it out for 10
+minutes. Without the variable, both addresses answer `404`.
+
+The page shows rings sent and phones rung; rings by platform and outcome
+(rang, phone no longer registered, rung too often, refused by Apple / Google
+and why, couldn't reach them, invalid relay token); how long Apple and
+Google take to accept a push (median, 95%, slowest, over the last 500);
+rings per day for 30 days; and registrations. Click a day (or add
+`?day=YYYY-MM-DD`) to see that day on its own, with rings sent by hour,
+coloured by device type. Days and hours follow `STATS_TIMEZONE`.
+
+Stats are counts and timings only, never tokens, addresses, call IDs or
+caller names; phones are counted by a keyed hash of their push token. With
+`STATS_DB` set they're kept in a SQLite file, so they survive restarts, for
+400 days; without it they start again from zero when the relay restarts. The
+Compose file keeps the file in `./data`, which must belong to user 65532:
+
+```bash
+mkdir -p data && sudo chown 65532:65532 data
+```
+
+```bash
+curl -su "stats:$STATS_PASSWORD" https://relay.example.com/stats.json
+```
 
 Behind a proxy, set `CLIENT_IP_HEADER` to the header your proxy fills in
 with the visitor's address (`X-Real-IP` with the nginx setup below,

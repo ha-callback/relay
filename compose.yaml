@@ -3,6 +3,7 @@
 #
 #   cp .env.example .env            # then fill it in
 #   mkdir -p secrets                # apns_key.p8 and/or fcm_service_account.json
+#   mkdir -p data && sudo chown 65532:65532 data   # stats database
 #   docker compose pull && docker compose up -d
 #
 # Keys are read from files in ./secrets, so they don't show up in
@@ -18,8 +19,11 @@ services:
       FCM_SERVICE_ACCOUNT_FILE: /run/secrets/fcm_service_account.json
       # nginx passes the visitor's address (from Cloudflare) in this header.
       CLIENT_IP_HEADER: X-Real-IP
+      # Stats survive restarts here. Set STATS_TIMEZONE in .env for local days.
+      STATS_DB: /data/stats.sqlite3
     volumes:
       - ./secrets:/run/secrets:ro
+      - ./data:/data
     ports:
       # Only this machine (nginx) can reach it.
       - "127.0.0.1:8080:8080"

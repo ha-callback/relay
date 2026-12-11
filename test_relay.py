@@ -66,6 +66,36 @@ async def test_register_and_call(client) -> None:
     ]
 
 
+async def test_call_forwards_subject_and_home_id(client) -> None:
+    reg = await _register(client)
+    resp = await client.post(
+        "/v1/call",
+        json={
+            "relay_token": reg["relay_token"],
+            "call_id": "1" * 32,
+            "caller": "Sunny Villa",
+            "subject": "Q" * 80,
+            "home_id": "0123456789abcdef0123456789abcdef",
+        },
+    )
+    assert resp.status == 200
+    assert client.apns.sent[-1][2] == {
+        "call_id": "1" * 32,
+        "caller": "Sunny Villa",
+        "ring_timeout": 30,
+        "subject": "Q" * 64,
+        "home_id": "0123456789abcdef0123456789abcdef",
+    }
+
+    # A home_id that isn't an id is dropped, not forwarded.
+    resp = await client.post(
+        "/v1/call",
+        json={"relay_token": reg["relay_token"], "call_id": "2" * 32, "home_id": "x y"},
+    )
+    assert resp.status == 200
+    assert "home_id" not in client.apns.sent[-1][2]
+
+
 async def test_rejects_forged_or_raw_tokens(client) -> None:
     for bad in (TOKEN, "v1.AAAA", "v1." + "A" * 80, ""):
         resp = await client.post("/v1/call", json={"relay_token": bad, "call_id": "0" * 32})

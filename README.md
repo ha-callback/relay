@@ -7,7 +7,8 @@ never ship with the apps or the integration.
 - Stateless: a **relay token** is the phone's push token, encrypted
   (AES-GCM) with `RELAY_SECRET`. No database.
 - Sends only one fixed message, "call `<call_id>` from `<caller>`, ring for N
-  seconds". It never accepts a raw device token for ringing, and each phone can
+  seconds", plus (Callback 0.17+) an optional `subject` (up to 64 characters,
+  shown with the caller) and `home_id` (which Home Assistant is calling). It never accepts a raw device token for ringing, and each phone can
   be rung at most 10 times per 10 minutes. A leaked relay token can therefore
   ring only that one phone, a few times.
 - Never sees call audio, which goes directly between the phone and Home Assistant.

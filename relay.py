@@ -77,6 +77,8 @@ HEX_RE = re.compile(r"^[0-9a-f]{32,200}$")
 FCM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_:\-]{32,4096}$")
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 CALL_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+# A Home Assistant instance id (tells apps with several homes which one calls).
+HOME_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
 
 # Rings per phone: at most CALL_LIMIT within CALL_WINDOW seconds.
 CALL_LIMIT = 10
@@ -463,7 +465,10 @@ class APNs:
             # time-sensitive notification with Answer / Decline buttons.
             payload = {
                 "aps": {
-                    "alert": {"title": payload["caller"], "body": "Incoming call"},
+                    "alert": {
+                        "title": payload["caller"],
+                        "body": payload.get("subject") or "Incoming call",
+                    },
                     "sound": "default",
                     "interruption-level": "time-sensitive",
                     "category": "HA_CALLBACK",
@@ -691,6 +696,11 @@ def create_app(
             return web.json_response({"reason": "TooManyCalls"}, status=429)
 
         payload = {"call_id": call_id, "caller": caller, "ring_timeout": ring_timeout}
+        # Optional (Callback 0.17+): what the call is about, and which home.
+        if subject := str(data.get("subject") or "")[:64]:
+            payload["subject"] = subject
+        if HOME_ID_RE.match(home_id := str(data.get("home_id") or "")):
+            payload["home_id"] = home_id
         started = time.perf_counter()
         try:
             if platform == "macos":

@@ -73,6 +73,14 @@ paths:
                 call_id: { type: string, pattern: "^[0-9a-f]{32}$" }
                 caller: { type: string, maxLength: 64, default: Home Assistant }
                 ring_timeout: { type: integer, minimum: 10, maximum: 120, default: 30 }
+                subject:
+                  type: string
+                  maxLength: 64
+                  description: What the call is about, shown with the caller (Callback 0.17+). Longer is cut.
+                home_id:
+                  type: string
+                  pattern: "^[0-9A-Za-z_-]{1,64}$"
+                  description: The Home Assistant instance calling, for apps signed in to several homes (Callback 0.17+). Dropped if it doesn't match.
       responses:
         "200":
           description: Push accepted by Apple / Google

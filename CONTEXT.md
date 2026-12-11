@@ -91,7 +91,9 @@ by platform (iPhone blue, Mac purple, Android green).
 - Stateless: a relay token is the push token encrypted with AES-GCM under
   `RELAY_SECRET`.
 - Sends one fixed message only: ring for `call_id` from `caller` for N
-  seconds. At most 10 rings per phone per 10 minutes.
+  seconds, plus optional `subject` (cut to 64) and `home_id` (dropped unless
+  it matches `HOME_ID_RE`), both since Callback 0.17. The macOS alert's body
+  is the subject. At most 10 rings per phone per 10 minutes.
 - APNs VoIP pushes (iOS, iPadOS, visionOS), APNs time-sensitive alerts
   (macOS), FCM high-priority data messages (Android). It needs outbound HTTP/2
   for APNs, so it can't run on Cloudflare Workers.

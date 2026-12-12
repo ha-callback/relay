@@ -56,11 +56,11 @@ The protocol is specified in the integration repo: `spec/openapi.yaml` (HTTP)
 and `spec/asyncapi.yaml` (WebSocket). `tests/test_spec_contract.py` checks the
 code against them. Keep the spec, the integration and both apps in step.
 
-Sign-in, two ways: **OAuth** with Home Assistant's own login page (IndieAuth
+Sign-in: **OAuth** with Home Assistant's own login page (IndieAuth
 `client_id` = the Home Assistant origin + `/`, `redirect_uri` =
 `<origin>/api/callback/oauth/redirect`, which forwards to
-`hacallback://auth-callback`, PKCE S256), or **QR pairing** from the
-integration.
+`hacallback://auth-callback`, PKCE S256). QR pairing was removed (integration
+0.18, both apps).
 
 ### Working conventions
 

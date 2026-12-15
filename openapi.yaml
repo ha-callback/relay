@@ -142,9 +142,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [platforms, started, uptime_seconds, counting_since, timezone,
+                required: [version, platforms, started, uptime_seconds, counting_since, timezone,
                   totals, rings_per_day, push_times, day]
                 properties:
+                  version:
+                    type: object
+                    description: From the build (RELAY_VERSION, RELAY_COMMIT); empty when not set
+                    properties:
+                      release: { type: string, example: 1.0.1, description: "git describe without the v, e.g. 1.0.1 or 1.0.1-2-gabc1234" }
+                      commit: { type: string, example: abc1234 }
                   platforms:
                     type: object
                     properties: { apple: { type: boolean }, android: { type: boolean } }

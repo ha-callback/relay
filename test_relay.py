@@ -675,3 +675,79 @@ def test_origin_checks_read_the_secret_from_a_file(monkeypatch, tmp_path) -> Non
     monkeypatch.setenv("ORIGIN_HEADER", PRIMARY[0])
     monkeypatch.setenv("ORIGIN_SECRET_FILE", str(path))
     assert _origin_checks() == [PRIMARY]
+
+
+# --- Version on the stats page (RELAY_VERSION / RELAY_COMMIT) -----------------
+
+
+def test_version_text_shows_a_tagged_release() -> None:
+    from relay import _version_text
+
+    assert _version_text({"release": "1.0.1", "commit": "abc1234"}) == "Version 1.0.1 (abc1234)"
+
+
+def test_version_text_counts_commits_since_the_tag() -> None:
+    from relay import _version_text
+
+    text = _version_text({"release": "1.0.1-2-gabc1234", "commit": "abc1234"})
+    assert text == "Version 1.0.1 + 2 commits (abc1234)"
+
+
+def test_version_text_without_a_tag_shows_only_the_commit() -> None:
+    from relay import _version_text
+
+    assert _version_text({"release": "abc1234", "commit": "abc1234"}) == "Version unknown (abc1234)"
+
+
+def test_version_text_says_when_it_is_not_set() -> None:
+    from relay import _version_text
+
+    assert "not set" in _version_text({"release": "", "commit": ""})
+
+
+def test_version_badge_shows_the_release() -> None:
+    from relay import _version_badge
+
+    assert ">v1.0.1<" in _version_badge({"release": "1.0.1", "commit": "abc1234"})
+
+
+def test_version_badge_shows_commits_since_the_tag() -> None:
+    from relay import _version_badge
+
+    assert ">v1.0.1+2<" in _version_badge({"release": "1.0.1-2-gabc1234", "commit": "abc1234"})
+
+
+def test_version_badge_says_when_it_is_not_set() -> None:
+    from relay import _version_badge
+
+    assert "version not set" in _version_badge({"release": "", "commit": ""})
+
+
+async def test_stats_json_includes_the_version(aiohttp_client, settings) -> None:
+    settings.stats_password = STATS_PASSWORD
+    settings.version, settings.commit = "1.0.1", "abc1234"
+    client = await aiohttp_client(create_app(settings, FakeSender(), FakeSender()))
+    assert (await _stats(client))["version"] == {"release": "1.0.1", "commit": "abc1234"}
+
+
+async def test_stats_page_shows_the_version(aiohttp_client, settings) -> None:
+    settings.stats_password = STATS_PASSWORD
+    settings.version, settings.commit = "1.0.1", "abc1234"
+    client = await aiohttp_client(create_app(settings, FakeSender(), FakeSender()))
+    page = await (await client.get("/stats", headers=_auth())).text()
+    assert "<span class=version>v1.0.1</span>" in page
+
+
+def test_settings_read_the_version_without_its_v(monkeypatch) -> None:
+    from relay import Settings
+
+    monkeypatch.setenv("RELAY_SECRET", "x" * 40)
+    monkeypatch.setenv("PUBLIC_URL", "https://relay.example.com")
+    monkeypatch.setenv("APNS_PRIVATE_KEY", "unused")
+    monkeypatch.setenv("RELAY_VERSION", "v1.0.1")
+    monkeypatch.setenv("RELAY_COMMIT", "abc1234")
+    for name in ("ORIGIN_HEADER", "ORIGIN_SECRET", "ORIGIN_HEADER_SECONDARY", "ORIGIN_SECRET_SECONDARY",
+                 "STATS_PASSWORD", "STATS_PASSWORD_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings.from_env()
+    assert (settings.version, settings.commit) == ("1.0.1", "abc1234")

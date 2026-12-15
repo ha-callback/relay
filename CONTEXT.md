@@ -173,8 +173,11 @@ one over Fly's private network (loses the last seconds of stats, resets the
 limits, and adds Fly-only code). Also decided against: the integration
 retrying a ring when the relay is unreachable or answers 502/503/504.
 
-Backlog:
-- Show the running release on the stats page (e.g. "Relay 1.0.0", from the
-  git tag, and the commit). Tags start at v1.0.0 (ea18e98); there's no
-  version in the code yet, so the build would need to pass it in, e.g. a
-  build argument in Dockerfile.fly / the workflow, or Fly's image label.
+Done (1.0.1, 2026-12-16): the stats page shows the release as a badge next
+to the title ("v1.0.1", or "v1.0.1+2" for 2 commits after the tag) and
+"Version … (commit)" under it; /stats.json has `version: {release, commit}`.
+They come from RELAY_VERSION (git describe, "v" dropped) and RELAY_COMMIT,
+build arguments that both workflows pass (checkout with fetch-depth 0 for
+the tags). A build without them says "version not set". Release = push the
+tag `vX.Y.Z` before (or with) the commit on main, so the Fly deploy's
+git describe finds it.

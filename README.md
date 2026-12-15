@@ -45,6 +45,7 @@ docker build -t ghcr.io/ha-callback/relay:latest .
 | `STATS_PASSWORD` | Optional, 16+ characters (or `STATS_PASSWORD_FILE`). Turns on the stats page; see below. |
 | `STATS_DB` | Optional. Where to keep the stats, e.g. `/data/stats.sqlite3`. Without it they're kept in memory. |
 | `STATS_TIMEZONE` | Optional. Time zone for the stats page's days and hours, e.g. `Europe/London`. Default UTC. |
+| `RELAY_VERSION`, `RELAY_COMMIT` | Set by the image build (the workflows pass `git describe` and the commit); shown on the stats page. Deploying by hand: `fly deploy --ha=false --build-arg RELAY_VERSION="$(git describe --tags --match 'v*' --always)" --build-arg RELAY_COMMIT="$(git rev-parse --short HEAD)"`. |
 | `ORIGIN_HEADER`, `ORIGIN_SECRET` | Optional. A header name and a 32+ character value of your choosing (or `…_FILE`). When set, the relay refuses (`403`) any request without that header and value, except `/healthz`. Have your proxy add it (see Fly.io below), so nobody can reach the relay around the proxy. |
 | `ORIGIN_HEADER_SECONDARY`, `ORIGIN_SECRET_SECONDARY` | Optional. A second pair that is also accepted: for changing the secret without downtime, or while moving to another proxy or host. |
 

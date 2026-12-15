@@ -51,10 +51,16 @@ jobs:
           fi
       - uses: actions/checkout@v4
         if: steps.token.outputs.set == 'true'
+        with:
+          fetch-depth: 0  # the tags, for git describe
       - uses: superfly/flyctl-actions/setup-flyctl@master
         if: steps.token.outputs.set == 'true'
       # --ha=false keeps one machine: the ring limits are counted in memory.
-      - run: flyctl deploy --remote-only --ha=false
+      # The version on the stats page: the latest tag (+ commits since).
+      - run: >-
+          flyctl deploy --remote-only --ha=false
+          --build-arg RELAY_VERSION="$(git describe --tags --match 'v*' --always)"
+          --build-arg RELAY_COMMIT="$(git rev-parse --short HEAD)"
         if: steps.token.outputs.set == 'true'
       - name: Check the relay answers
         if: steps.token.outputs.set == 'true'

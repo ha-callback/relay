@@ -20,6 +20,9 @@ RUN if [ "$(dpkg --print-architecture)" = "armhf" ]; then \
     fi
 COPY --from=build /venv /venv
 COPY relay.py .
+# Shown on the stats page; the workflows pass them (git describe, commit).
+ARG RELAY_VERSION="" RELAY_COMMIT=""
+ENV RELAY_VERSION=$RELAY_VERSION RELAY_COMMIT=$RELAY_COMMIT
 ENV PATH=/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

@@ -49,6 +49,10 @@ Configuration (environment variables). Configure iOS, Android or both:
                           a second pair that is also accepted, e.g. while
                           changing the secret or moving to another proxy.
                           Unset both pairs = no check.
+  RELAY_VERSION, RELAY_COMMIT
+                          set by the image build (git describe without the
+                          "v", e.g. 1.0.0 or 1.0.0-2-g5848468, and the short
+                          commit); shown on the stats page
 
 Stats are counts and timings only (no tokens, addresses, call ids or caller
 names), kept in memory since the relay started.
@@ -130,6 +134,8 @@ class Settings:
     stats_timezone: str = "UTC"  # days and hours on the stats page
     # (header, value) pairs; a request needs one of them. Empty = no check.
     origin_checks: list[tuple[str, str]] = field(default_factory=list)
+    version: str = ""  # RELAY_VERSION, from the build; empty = not set
+    commit: str = ""  # RELAY_COMMIT, from the build
 
     @property
     def apns_enabled(self) -> bool:
@@ -155,6 +161,8 @@ class Settings:
             stats_password=_stats_password(),
             stats_timezone=str(_stats_timezone()),
             origin_checks=_origin_checks(),
+            version=os.environ.get("RELAY_VERSION", "").strip().removeprefix("v"),
+            commit=os.environ.get("RELAY_COMMIT", "").strip(),
         )
 
 
@@ -807,7 +815,11 @@ def create_app(
                 day = date.fromisoformat(text)
             except ValueError:
                 raise web.HTTPBadRequest(text="day must be YYYY-MM-DD") from None
-        return {"platforms": _platforms(), **stats.snapshot(stats_tz, day)}
+        return {
+            "version": {"release": settings.version, "commit": settings.commit},
+            "platforms": _platforms(),
+            **stats.snapshot(stats_tz, day),
+        }
 
     async def stats_json(request: web.Request) -> web.Response:
         _check_stats_login(request)
@@ -854,6 +866,35 @@ RING_OUTCOMES = {
     "invalid_relay_token": "Invalid relay token",
     "invalid": "Invalid request",
 }
+
+
+DESCRIBE_RE = re.compile(r"(\d+\.\d+\.\d+)-(\d+)-g[0-9a-f]+")
+
+
+def _version_text(version: dict) -> str:
+    """'Version 1.0.0 (5848468)', '… + 2 commits …', or that it isn't set."""
+    release, commit = version.get("release", ""), version.get("commit", "")
+    if not release and not commit:
+        return "Version not set (a build without RELAY_VERSION)"
+    if release == commit or re.fullmatch(r"[0-9a-f]{7,40}", release):
+        release = ""  # git describe --always without a tag: only the commit
+    if m := DESCRIBE_RE.fullmatch(release):
+        count = int(m[2])
+        release = f"{m[1]} + {count} commit{'s' if count != 1 else ''}"
+    text = f"Version {release}" if release else "Version unknown"
+    return f"{text} ({commit})" if commit else text
+
+
+def _version_badge(version: dict) -> str:
+    """The release next to the page title: 'v1.0.1', or 'version not set'."""
+    release = version.get("release", "")
+    if release == version.get("commit") or re.fullmatch(r"[0-9a-f]{7,40}", release):
+        release = ""
+    if not release:
+        return "<span class='version unset'>version not set</span>"
+    if m := DESCRIBE_RE.fullmatch(release):
+        release = f"{m[1]}+{m[2]}"
+    return f"<span class=version>v{html.escape(release)}</span>"
 
 
 def _duration(seconds: int) -> str:
@@ -991,7 +1032,9 @@ def _stats_html(snap: dict) -> str:
 <style>
 :root {{ color-scheme: light dark; font-family: system-ui, sans-serif; }}
 body {{ max-width: 52rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.4; }}
-h1 {{ margin-bottom: 0.2rem; }} h2 {{ margin-top: 2.2rem; font-size: 1.25rem; }}
+h1 {{ margin-bottom: 0.2rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }}
+.version {{ font-size: 1rem; font-weight: 600; padding: 0.2rem 0.65rem; border-radius: 1rem; background: #03a9f4; color: #fff; }}
+.version.unset {{ background: #9e9e9e; }} h2 {{ margin-top: 2.2rem; font-size: 1.25rem; }}
 h3 {{ margin-top: 1.6rem; font-size: 1rem; }}
 a {{ color: #03a9f4; }}
 .muted {{ opacity: 0.65; }}
@@ -1019,8 +1062,8 @@ a.slot:hover .col {{ opacity: 0.75; }}
 .axis span {{ flex: 1; white-space: nowrap; overflow: visible; }}
 .nav {{ display: flex; justify-content: space-between; margin-top: 0.4rem; }}
 </style></head><body>
-<h1>Callback relay</h1>
-<p class=muted>Counting since {e(since)}. The relay last started {_duration(snap["uptime_seconds"])} ago.
+<h1>Callback relay {_version_badge(snap["version"])}</h1>
+<p class=muted>{e(_version_text(snap["version"]))}. Counting since {e(since)}. The relay last started {_duration(snap["uptime_seconds"])} ago.
 Times are in {e(snap["timezone"])}. Counts only: no tokens, addresses or call details. Refreshes every minute.</p>
 <div class=tiles>
 <div class=tile><b>{sent(totals["rings"])}</b>rings sent</div>
@@ -1069,6 +1112,7 @@ if __name__ == "__main__":
     )
     if settings.stats_password:
         _LOGGER.info("Stats: %s/stats", settings.public_url)
+    _LOGGER.info("%s", _version_text({"release": settings.version, "commit": settings.commit}))
     if settings.origin_checks:
         _LOGGER.info("Origin check: on (%d header(s) accepted)", len(settings.origin_checks))
     stats = Stats.from_env(settings.secret)

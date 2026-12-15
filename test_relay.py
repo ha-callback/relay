@@ -545,3 +545,133 @@ async def test_stats_page_colours_hours_by_platform(stats_client) -> None:
     await _ring(stats_client, reg["relay_token"])
     text = await (await stats_client.get("/stats", headers=_auth())).text()
     assert "<span class='seg ios'" in text
+
+
+# --- Origin check (ORIGIN_HEADER / ORIGIN_SECRET) ----------------------------
+
+PRIMARY = ("X-Origin-Primary", "a" * 32)
+SECONDARY = ("X-Origin-Secondary", "b" * 32)
+
+
+@pytest.fixture
+async def origin_client(aiohttp_client, settings):
+    settings.origin_checks = [PRIMARY, SECONDARY]
+    c = await aiohttp_client(create_app(settings, FakeSender(), FakeSender()))
+    return c
+
+
+def _register_with(client, headers: dict):
+    return client.post(
+        "/v1/register", json={"voip_token": TOKEN, "sandbox": True}, headers=headers
+    )
+
+
+async def test_origin_check_refuses_requests_without_the_header(origin_client) -> None:
+    resp = await _register_with(origin_client, {})
+    assert resp.status == 403
+
+
+async def test_origin_check_refuses_a_wrong_value(origin_client) -> None:
+    resp = await _register_with(origin_client, {PRIMARY[0]: "c" * 32})
+    assert resp.status == 403
+
+
+async def test_origin_check_accepts_the_primary_pair(origin_client) -> None:
+    resp = await _register_with(origin_client, {PRIMARY[0]: PRIMARY[1]})
+    assert resp.status == 200
+
+
+async def test_origin_check_accepts_the_secondary_pair(origin_client) -> None:
+    resp = await _register_with(origin_client, {SECONDARY[0]: SECONDARY[1]})
+    assert resp.status == 200
+
+
+async def test_origin_check_refuses_one_pairs_value_under_the_other_header(
+    origin_client,
+) -> None:
+    resp = await _register_with(origin_client, {PRIMARY[0]: SECONDARY[1]})
+    assert resp.status == 403
+
+
+async def test_origin_check_leaves_healthz_open(origin_client) -> None:
+    resp = await origin_client.get("/healthz")
+    assert resp.status == 200
+
+
+async def test_origin_check_is_off_by_default(client) -> None:
+    resp = await _register_with(client, {})
+    assert resp.status == 200
+
+
+def _clear_origin_env(monkeypatch) -> None:
+    for suffix in ("", "_SECONDARY"):
+        for name in (f"ORIGIN_HEADER{suffix}", f"ORIGIN_SECRET{suffix}"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(f"{name}_FILE", raising=False)
+
+
+def test_origin_checks_read_both_pairs_primary_first(monkeypatch) -> None:
+    from relay import _origin_checks
+
+    _clear_origin_env(monkeypatch)
+    monkeypatch.setenv("ORIGIN_HEADER", PRIMARY[0])
+    monkeypatch.setenv("ORIGIN_SECRET", PRIMARY[1])
+    monkeypatch.setenv("ORIGIN_HEADER_SECONDARY", SECONDARY[0])
+    monkeypatch.setenv("ORIGIN_SECRET_SECONDARY", SECONDARY[1])
+    assert _origin_checks() == [PRIMARY, SECONDARY]
+
+
+def test_origin_checks_allow_only_the_secondary_pair(monkeypatch) -> None:
+    from relay import _origin_checks
+
+    _clear_origin_env(monkeypatch)
+    monkeypatch.setenv("ORIGIN_HEADER_SECONDARY", SECONDARY[0])
+    monkeypatch.setenv("ORIGIN_SECRET_SECONDARY", SECONDARY[1])
+    assert _origin_checks() == [SECONDARY]
+
+
+def test_origin_checks_are_empty_when_unset(monkeypatch) -> None:
+    from relay import _origin_checks
+
+    _clear_origin_env(monkeypatch)
+    assert _origin_checks() == []
+
+
+def test_origin_checks_need_a_value_with_a_header(monkeypatch) -> None:
+    from relay import _origin_checks
+
+    _clear_origin_env(monkeypatch)
+    monkeypatch.setenv("ORIGIN_HEADER", PRIMARY[0])
+    with pytest.raises(SystemExit):
+        _origin_checks()
+
+
+def test_origin_checks_refuse_a_short_secret(monkeypatch) -> None:
+    from relay import _origin_checks
+
+    _clear_origin_env(monkeypatch)
+    monkeypatch.setenv("ORIGIN_HEADER", PRIMARY[0])
+    monkeypatch.setenv("ORIGIN_SECRET", "short")
+    with pytest.raises(SystemExit):
+        _origin_checks()
+
+
+def test_origin_checks_refuse_a_bad_header_name(monkeypatch) -> None:
+    from relay import _origin_checks
+
+    _clear_origin_env(monkeypatch)
+    monkeypatch.setenv("ORIGIN_HEADER", "X Origin: Secret")
+    monkeypatch.setenv("ORIGIN_SECRET", PRIMARY[1])
+    with pytest.raises(SystemExit):
+        _origin_checks()
+
+
+def test_origin_checks_read_the_secret_from_a_file(monkeypatch, tmp_path) -> None:
+    from relay import _origin_checks
+
+    _clear_origin_env(monkeypatch)
+    path = tmp_path / "origin_secret"
+    path.write_text(PRIMARY[1] + "\n")
+    monkeypatch.setenv("ORIGIN_HEADER", PRIMARY[0])
+    monkeypatch.setenv("ORIGIN_SECRET_FILE", str(path))
+    assert _origin_checks() == [PRIMARY]

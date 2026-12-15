@@ -6,6 +6,9 @@ info:
     The relay holds the publisher's APNs key and Firebase credentials so
     neither ships with the apps or Home Assistant. It is stateless: relay
     tokens are push tokens encrypted with the relay's secret.
+    With ORIGIN_HEADER / ORIGIN_SECRET set, every path except /healthz
+    answers 403 (plain text) unless the request carries that header and
+    value (or the secondary pair), e.g. added by a Cloudflare rule.
 servers:
   - url: https://relay.example.com
 paths:

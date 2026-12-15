@@ -39,6 +39,16 @@ Configuration (environment variables). Configure iOS, Android or both:
                           behind HTTP Basic auth with this password (any
                           user name); at least 16 characters
                           (or STATS_PASSWORD_FILE). Unset = no stats pages.
+  ORIGIN_HEADER, ORIGIN_SECRET
+                          only answer requests carrying this header with this
+                          value (at least 32 characters), e.g. one added by a
+                          Cloudflare rule, so nobody can go around the proxy.
+                          Both are yours to choose; /healthz is always open.
+                          (or ORIGIN_HEADER_FILE, ORIGIN_SECRET_FILE)
+  ORIGIN_HEADER_SECONDARY, ORIGIN_SECRET_SECONDARY
+                          a second pair that is also accepted, e.g. while
+                          changing the secret or moving to another proxy.
+                          Unset both pairs = no check.
 
 Stats are counts and timings only (no tokens, addresses, call ids or caller
 names), kept in memory since the relay started.
@@ -48,7 +58,7 @@ from __future__ import annotations
 
 import base64
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -118,6 +128,8 @@ class Settings:
     fcm_service_account: dict | None = None  # empty = Android disabled
     stats_password: str = ""  # empty = no /stats
     stats_timezone: str = "UTC"  # days and hours on the stats page
+    # (header, value) pairs; a request needs one of them. Empty = no check.
+    origin_checks: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def apns_enabled(self) -> bool:
@@ -142,6 +154,7 @@ class Settings:
             fcm_service_account=json.loads(sa) if sa else None,
             stats_password=_stats_password(),
             stats_timezone=str(_stats_timezone()),
+            origin_checks=_origin_checks(),
         )
 
 
@@ -150,6 +163,27 @@ def _stats_password() -> str:
     if password and len(password) < 16:
         raise SystemExit("STATS_PASSWORD must be at least 16 characters")
     return password
+
+
+HEADER_NAME_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+def _origin_checks() -> list[tuple[str, str]]:
+    """The ORIGIN_HEADER / ORIGIN_SECRET pairs that are set (primary first)."""
+    checks = []
+    for suffix in ("", "_SECONDARY"):
+        name = (_env_or_file(f"ORIGIN_HEADER{suffix}") or "").strip()
+        value = (_env_or_file(f"ORIGIN_SECRET{suffix}") or "").strip()
+        if not name and not value:
+            continue
+        if not name or not value:
+            raise SystemExit(f"Set both ORIGIN_HEADER{suffix} and ORIGIN_SECRET{suffix}, or neither")
+        if not HEADER_NAME_RE.fullmatch(name):
+            raise SystemExit(f"ORIGIN_HEADER{suffix} must be letters, digits and hyphens")
+        if len(value) < 32:
+            raise SystemExit(f"ORIGIN_SECRET{suffix} must be at least 32 characters")
+        checks.append((name, value))
+    return checks
 
 
 class TokenBox:
@@ -601,7 +635,20 @@ def create_app(
     fcm: FCM | None = None,
     stats: Stats | None = None,
 ) -> web.Application:
-    app = web.Application(client_max_size=4096)
+    @web.middleware
+    async def check_origin(request: web.Request, handler):
+        """Refuse requests that didn't come through the proxy (ORIGIN_*)."""
+        if settings.origin_checks and request.path != "/healthz":
+            if not any(
+                secrets.compare_digest(
+                    request.headers.get(name, "").encode(), value.encode()
+                )
+                for name, value in settings.origin_checks
+            ):
+                raise web.HTTPForbidden()
+        return await handler(request)
+
+    app = web.Application(client_max_size=4096, middlewares=[check_origin])
     box = TokenBox(settings.secret)
     call_limit = RateLimiter(CALL_LIMIT, CALL_WINDOW)
     register_limit = RateLimiter(REGISTER_LIMIT, REGISTER_WINDOW)
@@ -1022,6 +1069,8 @@ if __name__ == "__main__":
     )
     if settings.stats_password:
         _LOGGER.info("Stats: %s/stats", settings.public_url)
+    if settings.origin_checks:
+        _LOGGER.info("Origin check: on (%d header(s) accepted)", len(settings.origin_checks))
     stats = Stats.from_env(settings.secret)
     if path := os.environ.get("STATS_DB"):
         _LOGGER.info("Stats kept in %s", path)

@@ -1,0 +1,43 @@
+# The relay on Fly.io: one small machine, always on, with a 1 GB volume for
+# the stats. See README, "Fly.io". The app name is also its address
+# (<app>.fly.dev); running your own, change it to one that's free on Fly.
+
+app = "ha-callback-relay"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile.fly"
+
+[env]
+  PUBLIC_URL = "https://callback-relay.clouddotdot.com"
+  # Behind Cloudflare's proxy (orange cloud). The relay only answers requests
+  # carrying the ORIGIN_HEADER / ORIGIN_SECRET pair (Fly secrets) that a
+  # Cloudflare rule adds, so this header can't be made up by going around it.
+  # DNS only (grey cloud) instead? Use Fly-Client-IP and leave ORIGIN_* unset.
+  CLIENT_IP_HEADER = "CF-Connecting-IP"
+  STATS_DB = "/data/stats.sqlite3"
+
+[[mounts]]
+  source = "relay_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Always on: a stopped machine would make the first ring wait while it
+  # starts, and the ring limits are counted in memory.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

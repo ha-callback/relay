@@ -1,0 +1,68 @@
+name: Deploy to Fly.io
+
+# Deploys the relay to Fly.io (fly.toml) when something that goes into it
+# changes on main, or by hand from the Actions tab. Docs-only changes don't
+# deploy: with one machine, every deploy restarts the relay for a moment.
+#
+# Needs the repository secret FLY_API_TOKEN, a deploy token for the app
+# (README, "Fly.io"). Forks without it skip the deploy.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - relay.py
+      - requirements.txt
+      - Dockerfile.fly
+      - fly.toml
+      - .dockerignore
+      - .github/workflows/deploy-fly.yml
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits for the running one.
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pytest
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    steps:
+      - name: Check for the Fly token
+        id: token
+        run: |
+          if [ -n "$FLY_API_TOKEN" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No FLY_API_TOKEN secret, so nothing is deployed."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.set == 'true'
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+        if: steps.token.outputs.set == 'true'
+      # --ha=false keeps one machine: the ring limits are counted in memory.
+      - run: flyctl deploy --remote-only --ha=false
+        if: steps.token.outputs.set == 'true'
+      - name: Check the relay answers
+        if: steps.token.outputs.set == 'true'
+        run: |
+          app=$(sed -n 's/^app = "\(.*\)"/\1/p' fly.toml)
+          for i in 1 2 3 4 5 6; do
+            curl -fsS --max-time 10 "https://$app.fly.dev/healthz" && exit 0
+            sleep 10
+          done
+          echo "::error::https://$app.fly.dev/healthz didn't answer after the deploy"
+          exit 1

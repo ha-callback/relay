@@ -45,6 +45,8 @@ docker build -t ghcr.io/ha-callback/relay:latest .
 | `STATS_PASSWORD` | Optional, 16+ characters (or `STATS_PASSWORD_FILE`). Turns on the stats page; see below. |
 | `STATS_DB` | Optional. Where to keep the stats, e.g. `/data/stats.sqlite3`. Without it they're kept in memory. |
 | `STATS_TIMEZONE` | Optional. Time zone for the stats page's days and hours, e.g. `Europe/London`. Default UTC. |
+| `ORIGIN_HEADER`, `ORIGIN_SECRET` | Optional. A header name and a 32+ character value of your choosing (or `…_FILE`). When set, the relay refuses (`403`) any request without that header and value, except `/healthz`. Have your proxy add it (see Fly.io below), so nobody can reach the relay around the proxy. |
+| `ORIGIN_HEADER_SECONDARY`, `ORIGIN_SECRET_SECONDARY` | Optional. A second pair that is also accepted: for changing the secret without downtime, or while moving to another proxy or host. |
 
 Configure Apple, Android or both. A platform without credentials answers
 `503` at registration. Keep the keys in your host's secret store, not in
@@ -87,6 +89,75 @@ Behind a proxy, set `CLIENT_IP_HEADER` to the header your proxy fills in
 with the visitor's address (`X-Real-IP` with the nginx setup below,
 `CF-Connecting-IP` straight behind Cloudflare). Without it the relay uses
 the first `X-Forwarded-For` address, which callers can make up.
+
+### Fly.io
+
+[`fly.toml`](fly.toml) runs the relay on one small, always-on machine
+(about US$2 a month) with a 1 GB volume for the stats. It builds from
+[`Dockerfile.fly`](Dockerfile.fly), so it doesn't need access to the image
+on ghcr.io.
+
+1. Install [flyctl](https://fly.io/docs/flyctl/install/) and run
+   `fly auth login`.
+2. Change `app` (the name must be free on Fly; it's also the address,
+   `<app>.fly.dev`), `primary_region` and `PUBLIC_URL` in `fly.toml`, then
+   create the app:
+
+   ```bash
+   fly apps create ha-callback-relay
+   ```
+3. Set the keys as Fly secrets (`--stage` keeps them until the first
+   deploy). Moving an existing relay? Keep its `RELAY_SECRET`, or every
+   phone has to register again.
+
+   ```bash
+   fly secrets set --stage RELAY_SECRET=… APNS_TEAM_ID=… APNS_KEY_ID=… APNS_BUNDLE_ID=… STATS_PASSWORD=… STATS_TIMEZONE=…
+   fly secrets set --stage APNS_PRIVATE_KEY="$(cat AuthKey_XXXXXXXXXX.p8)"
+   fly secrets set --stage FCM_SERVICE_ACCOUNT="$(cat service-account.json)"
+   ```
+4. Deploy one machine (Fly makes two by default; the ring limits are
+   counted in memory, so keep one):
+
+   ```bash
+   fly deploy --ha=false
+   ```
+   `fly logs` shows which platforms are on, and
+   `https://<app>.fly.dev/healthz` should answer.
+5. Your own hostname, behind Cloudflare's proxy (for its DDoS protection):
+   - `fly certs add relay.example.com`. It prints an `_acme-challenge`
+     `CNAME`; add it in Cloudflare (DNS only), so Fly can get a certificate
+     while Cloudflare is in front. `fly certs check relay.example.com`
+     says when it's ready.
+   - Add a `CNAME` from the hostname to `<app>.fly.dev`, **proxied**
+     (orange cloud), and set SSL/TLS to **Full (strict)**.
+   - Lock the relay to Cloudflare. Choose a header name and make a value
+     (`openssl rand -base64 48`), and set both on Fly:
+
+     ```bash
+     fly secrets set ORIGIN_HEADER=X-Your-Header-Name ORIGIN_SECRET=…
+     ```
+     Then in Cloudflare: Rules → Transform Rules → **Modify Request
+     Header** → set static header, with the same name and value, for
+     requests to the relay's hostname. Requests straight to
+     `<app>.fly.dev` now get `403`.
+   - Changing the secret later: set the new pair as
+     `ORIGIN_HEADER_SECONDARY` / `ORIGIN_SECRET_SECONDARY`, switch the
+     Cloudflare rule to it, then move it to the primary pair and unset the
+     secondary.
+
+   Without Cloudflare's proxy (grey cloud), set `CLIENT_IP_HEADER` to
+   `Fly-Client-IP` in `fly.toml` and leave the `ORIGIN_*` secrets unset.
+
+Update it with `fly deploy --ha=false`, or let GitHub do it:
+[`deploy-fly.yml`](.github/workflows/deploy-fly.yml) runs the tests and
+deploys whenever `relay.py`, `requirements.txt`, `Dockerfile.fly` or
+`fly.toml` change on `main` (and by hand from the Actions tab). It needs a
+deploy token, limited to this one app, as the repository secret
+`FLY_API_TOKEN`; this sets it without showing it:
+
+```bash
+fly tokens create deploy | gh secret set FLY_API_TOKEN --repo <owner>/relay
+```
 
 ### Raspberry Pi behind nginx and Cloudflare
 

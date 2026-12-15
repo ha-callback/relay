@@ -119,6 +119,29 @@ the image for linux/amd64, arm64 and arm/v7 and, on main, publishes it to
 so the package is too: pulling needs `docker login ghcr.io`. arm/v7 compiles
 cffi (no wheel), so the Dockerfile installs gcc there in a build stage only.
 
+Fly.io (2026-12-16; the test relay moved off the Pi, whose copy is removed): `fly.toml` and
+`Dockerfile.fly` (built from source, since the ghcr.io package isn't public;
+starts as root to chown the volume at /data, then drops to 65532). One
+always-on machine in `sin` (Singapore; Fly no longer provisions in syd) (`fly deploy --ha=false`; ring limits are in
+memory), 1 GB volume for stats. Proxied by Cloudflare (orange cloud) for its
+DDoS protection, so `CLIENT_IP_HEADER=CF-Connecting-IP`, and the relay is
+locked to Cloudflare with ORIGIN_HEADER / ORIGIN_SECRET (Fly secrets; a
+Cloudflare Transform Rule adds the header). Both the header name and value
+are the operator's, never in the repo; unset = no check, for self-hosters.
+A secondary pair (`…_SECONDARY`) is also accepted, for changing the secret
+or moving hosts. Everything but /healthz (Fly's check) answers 403 without
+it. The integration treats a 403 ring as a failure, not a dead phone.
+App ha-callback-relay (ha-callback-relay.fly.dev; callback-relay was taken). Steps in README, "Fly.io".
+`.github/workflows/deploy-fly.yml` deploys on pushes to main that touch
+relay.py, requirements.txt, Dockerfile.fly, fly.toml or .dockerignore (docs
+don't: one machine means each deploy restarts it briefly), and by hand. It
+runs the tests first, deploys with --remote-only --ha=false, then checks
+/healthz on the fly.dev name. Needs the repo secret FLY_API_TOKEN (a deploy
+token for the app); without it the job only leaves a notice.
+Hostname callback-relay.clouddotdot.com (DNS on Cloudflare, proxied CNAME
+to the fly.dev name). test-relay.clouddotdot.com also points at Fly during the move,
+because phones paired earlier keep its push_url until they register again.
+
 Self-hosting (the user's plan, 2026-12-08): a Raspberry Pi 4 with Docker,
 behind nginx, with Cloudflare proxied DNS and port 443 open. `compose.yaml`
 runs the relay on 127.0.0.1:8080 with keys from `./secrets` (a missing file
@@ -135,3 +158,16 @@ launch (see `README.md`): consider App Attest / Play Integrity on
 `/v1/register`, and deploy with the real bundle id once the placeholder
 `com.example.hacallback` is replaced. The integration can also skip the relay
 and push through APNs directly with the user's own key (the "own app" setup).
+
+### Later (decided 2026-12-16)
+
+Deploys to Fly have a short gap (about 10–30 s): one machine with a volume
+is stopped before the new version starts, and the integration doesn't retry
+a failed ring. Left as is for now. In a future release, move the stats and
+the ring limits (both in memory / SQLite today) to a hosted Redis such as
+Upstash. The machines then hold no state, so the volume goes, two or more
+machines can run, and Fly can start the new version before stopping the
+old. Considered and rejected: the new machine copying the stats from the old
+one over Fly's private network (loses the last seconds of stats, resets the
+limits, and adds Fly-only code). Also decided against: the integration
+retrying a ring when the relay is unreachable or answers 502/503/504.

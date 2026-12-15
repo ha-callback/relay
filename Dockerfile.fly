@@ -1,0 +1,19 @@
+# The relay on Fly.io (see fly.toml). Same as Dockerfile, for x86 only, with
+# one difference: Fly mounts the stats volume owned by root, so the container
+# starts as root, hands /data to the relay's user and then drops to that user
+# before running the relay.
+
+FROM python:3.13-slim AS build
+COPY requirements.txt .
+RUN python -m venv /venv && /venv/bin/pip install --no-cache-dir -r requirements.txt
+
+FROM python:3.13-slim
+WORKDIR /app
+COPY --from=build /venv /venv
+COPY relay.py .
+ENV PATH=/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PORT=8080
+EXPOSE 8080
+CMD ["sh", "-c", "chown 65532:65532 /data && exec python -c 'import os; os.setgroups([]); os.setgid(65532); os.setuid(65532); os.execvp(\"python\", [\"python\", \"relay.py\"])'"]

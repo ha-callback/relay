@@ -139,8 +139,9 @@ runs the tests first, deploys with --remote-only --ha=false, then checks
 /healthz on the fly.dev name. Needs the repo secret FLY_API_TOKEN (a deploy
 token for the app); without it the job only leaves a notice.
 Hostname callback-relay.clouddotdot.com (DNS on Cloudflare, proxied CNAME
-to the fly.dev name). test-relay.clouddotdot.com also points at Fly during the move,
-because phones paired earlier keep its push_url until they register again.
+to the fly.dev name). The old test-relay.clouddotdot.com was removed on
+2026-12-16 (without checking every phone had moved): a phone still holding
+its push_url can't be rung until its app is opened and registers again.
 
 Self-hosting (the user's plan, 2026-12-08): a Raspberry Pi 4 with Docker,
 behind nginx, with Cloudflare proxied DNS and port 443 open. `compose.yaml`

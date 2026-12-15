@@ -171,3 +171,9 @@ old. Considered and rejected: the new machine copying the stats from the old
 one over Fly's private network (loses the last seconds of stats, resets the
 limits, and adds Fly-only code). Also decided against: the integration
 retrying a ring when the relay is unreachable or answers 502/503/504.
+
+Backlog:
+- Show the running release on the stats page (e.g. "Relay 1.0.0", from the
+  git tag, and the commit). Tags start at v1.0.0 (ea18e98); there's no
+  version in the code yet, so the build would need to pass it in, e.g. a
+  build argument in Dockerfile.fly / the workflow, or Fly's image label.

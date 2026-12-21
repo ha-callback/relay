@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ha-callback/relay/actions/workflows/test.yml"><img src="https://github.com/ha-callback/relay/actions/workflows/test.yml/badge.svg?branch=main" alt="Test"></a>
+  <a href="https://github.com/ha-callback/relay/actions/workflows/test.yml"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fha-callback%2Frelay%2Fbadges%2Fcoverage.json" alt="Coverage"></a>
   <a href="https://github.com/ha-callback/relay/actions/workflows/deploy-fly.yml"><img src="https://github.com/ha-callback/relay/actions/workflows/deploy-fly.yml/badge.svg?branch=main" alt="Deploy to Fly.io"></a>
   <a href="https://github.com/ha-callback/relay/tags"><img src="https://img.shields.io/github/v/tag/ha-callback/relay?label=version&sort=semver" alt="Latest version"></a>
   <img src="https://img.shields.io/badge/Python-3.13-3776ab?logo=python&logoColor=white" alt="Python 3.13">

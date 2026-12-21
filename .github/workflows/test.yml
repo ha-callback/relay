@@ -7,13 +7,39 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # the coverage badge, on the badges branch
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      - run: pytest
+      - run: pytest --cov=relay --cov-report=term --cov-report=xml
+      - name: Coverage
+        id: coverage
+        run: |
+          percent=$(python -c "import xml.etree.ElementTree as E; print(round(float(E.parse('coverage.xml').getroot().get('line-rate')) * 100))")
+          echo "percent=$percent" >> "$GITHUB_OUTPUT"
+          echo "Line coverage: **${percent}%**" >> "$GITHUB_STEP_SUMMARY"
+      # Writes the percentage to coverage.json on the badges branch, which the
+      # README's shields.io badge reads. Main only; no outside service.
+      - name: Publish the coverage badge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          PERCENT: ${{ steps.coverage.outputs.percent }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$PERCENT" -ge 90 ]; then color=brightgreen
+          elif [ "$PERCENT" -ge 75 ]; then color=green
+          elif [ "$PERCENT" -ge 60 ]; then color=yellow
+          else color=red; fi
+          dir="$RUNNER_TEMP/badges"
+          mkdir -p "$dir" && cd "$dir" && git init -q -b badges
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$PERCENT" "$color" > coverage.json
+          git add coverage.json
+          git -c user.name="github-actions[bot]" -c user.email="41898283+github-actions[bot]@users.noreply.github.com" commit -q -m "Coverage ${PERCENT}%"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:badges
 
   # Builds the image for x86 and Raspberry Pis (64- and 32-bit). On main it's
   # published as ghcr.io/ha-callback/relay:latest (and :sha-<commit>).

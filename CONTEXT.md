@@ -119,6 +119,11 @@ the image for linux/amd64, arm64 and arm/v7 and, on main, publishes it to
 so the package is too: pulling needs `docker login ghcr.io`. arm/v7 compiles
 cffi (no wheel), so the Dockerfile installs gcc there in a build stage only.
 
+Coverage: CI runs pytest with pytest-cov and writes the line coverage to the
+run summary. On main it force-pushes `coverage.json` (a shields.io endpoint
+file) to the `badges` branch, which the README's coverage badge reads. No
+outside service or token. Locally: `pytest --cov=relay --cov-report=term`.
+
 Fly.io (2026-12-16; the test relay moved off the Pi, whose copy is removed): `fly.toml` and
 `Dockerfile.fly` (built from source, since the ghcr.io package isn't public;
 starts as root to chown the volume at /data, then drops to 65532). One

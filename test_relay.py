@@ -751,3 +751,159 @@ def test_settings_read_the_version_without_its_v(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
     settings = Settings.from_env()
     assert (settings.version, settings.commit) == ("1.0.1", "abc1234")
+
+
+# Keeping connections to Apple and Google open between rings.
+
+
+def _apns_settings() -> Settings:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    return Settings(
+        team_id="ABCDE12345",
+        key_id="KEY1234567",
+        bundle_id="com.example.hacallback",
+        private_key=pem,
+        secret="x" * 40,
+        public_url="https://relay.example.com",
+    )
+
+
+def _failing_then(errors: list, seen: list):
+    """A transport that raises each error in turn, then answers 200."""
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if errors:
+            raise errors.pop(0)
+        return httpx.Response(200)
+
+    return httpx.MockTransport(handler)
+
+
+async def test_push_client_keeps_idle_connections_open_for_an_hour() -> None:
+    from relay import push_client
+
+    client = push_client()
+    try:
+        assert client._transport._pool._keepalive_expiry == 60 * 60
+    finally:
+        await client.aclose()
+
+
+async def test_push_client_uses_http2() -> None:
+    from relay import push_client
+
+    client = push_client()
+    try:
+        assert client._transport._pool._http2
+    finally:
+        await client.aclose()
+
+
+async def test_apns_retries_once_when_the_kept_connection_was_closed() -> None:
+    import httpx
+
+    from relay import APNs
+
+    seen: list = []
+    transport = _failing_then([httpx.RemoteProtocolError("closed")], seen)
+    async with httpx.AsyncClient(transport=transport) as http:
+        result = await APNs(_apns_settings(), http).send(TOKEN, False, {"call_id": "a"})
+
+    assert result == (200, "")
+    assert len(seen) == 2
+
+
+async def test_apns_retries_once_when_it_cannot_connect() -> None:
+    import httpx
+
+    from relay import APNs
+
+    seen: list = []
+    transport = _failing_then([httpx.ConnectError("refused")], seen)
+    async with httpx.AsyncClient(transport=transport) as http:
+        result = await APNs(_apns_settings(), http).send(TOKEN, False, {"call_id": "a"})
+
+    assert result == (200, "")
+    assert len(seen) == 2
+
+
+async def test_apns_gives_up_after_the_retry_fails_too() -> None:
+    import httpx
+
+    from relay import APNs
+
+    seen: list = []
+    errors = [httpx.RemoteProtocolError("closed"), httpx.RemoteProtocolError("closed")]
+    async with httpx.AsyncClient(transport=_failing_then(errors, seen)) as http:
+        with pytest.raises(httpx.RemoteProtocolError):
+            await APNs(_apns_settings(), http).send(TOKEN, False, {"call_id": "a"})
+
+    assert len(seen) == 2
+
+
+async def test_apns_does_not_retry_a_timeout_so_a_phone_never_rings_twice() -> None:
+    import httpx
+
+    from relay import APNs
+
+    seen: list = []
+    async with httpx.AsyncClient(transport=_failing_then([httpx.ReadTimeout("slow")], seen)) as http:
+        with pytest.raises(httpx.ReadTimeout):
+            await APNs(_apns_settings(), http).send(TOKEN, False, {"call_id": "a"})
+
+    assert len(seen) == 1
+
+
+async def test_fcm_retries_once_when_the_kept_connection_was_closed() -> None:
+    import httpx
+
+    from relay import FCM
+
+    fcm = FCM({"project_id": "demo", "client_email": "x", "private_key": "unused"}, None)
+    fcm._token, fcm._token_expiry = "ya29.x", 10**12  # skip the token exchange
+    seen: list = []
+    transport = _failing_then([httpx.RemoteProtocolError("closed")], seen)
+    async with httpx.AsyncClient(transport=transport) as http:
+        fcm._client = http
+        result = await fcm.send("live-token", False, {"call_id": "a"})
+
+    assert result == (200, "")
+    assert len(seen) == 2
+
+
+async def test_fcm_token_exchange_retries_once_when_the_connection_was_closed() -> None:
+    import httpx
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from relay import FCM
+
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    seen: list = []
+    errors = [httpx.RemoteProtocolError("closed")]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if errors:
+            raise errors.pop(0)
+        return httpx.Response(200, json={"access_token": "ya29.x", "expires_in": 3600})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        fcm = FCM({"project_id": "demo", "client_email": "x", "private_key": pem}, http)
+        assert await fcm._access_token() == "ya29.x"
+
+    assert len(seen) == 2

@@ -107,6 +107,32 @@ APNS_HOSTS = {
 }
 DEAD_REASONS = {"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"}
 
+# How long an idle connection to Apple or Google stays open. Calls are rare,
+# and httpx's default (5 s) meant nearly every ring paid for a new TCP + TLS
+# handshake from Singapore. Apple asks providers to keep connections open.
+PUSH_KEEPALIVE = 60 * 60
+# Errors where the push can't have been delivered (the connection was gone
+# before Apple or Google answered), so trying once more on a fresh
+# connection can't ring a phone twice. Timeouts aren't here: by then the
+# push may have gone out.
+RETRYABLE = (httpx.ConnectError, httpx.RemoteProtocolError)
+
+
+def push_client() -> httpx.AsyncClient:
+    """The one HTTP/2 client every push and token request shares."""
+    return httpx.AsyncClient(
+        http2=True, timeout=10, limits=httpx.Limits(keepalive_expiry=PUSH_KEEPALIVE)
+    )
+
+
+async def post_with_retry(client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
+    """POST, trying once more if a kept-open connection turned out to be closed."""
+    try:
+        return await client.post(url, **kwargs)
+    except RETRYABLE as err:
+        _LOGGER.info("connection to %s was closed (%s); retrying", httpx.URL(url).host, err)
+        return await client.post(url, **kwargs)
+
 
 def _env_or_file(name: str) -> str | None:
     if value := os.environ.get(name):
@@ -517,7 +543,8 @@ class APNs:
                 },
                 **payload,
             }
-        resp = await self._client.post(
+        resp = await post_with_retry(
+            self._client,
             f"{APNS_HOSTS[sandbox]}/3/device/{device_token}",
             headers={
                 "authorization": f"bearer {self._token()}",
@@ -564,7 +591,8 @@ class FCM:
             self._sa["private_key"],
             algorithm="RS256",
         )
-        resp = await self._client.post(
+        resp = await post_with_retry(
+            self._client,
             token_uri,
             data={
                 "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -591,7 +619,8 @@ class FCM:
                 "android": {"priority": "HIGH", "ttl": "0s"},
             }
         }
-        resp = await self._client.post(
+        resp = await post_with_retry(
+            self._client,
             url,
             json=message,
             headers={"authorization": f"Bearer {await self._access_token()}"},
@@ -665,7 +694,7 @@ def create_app(
     stats_tz = ZoneInfo(settings.stats_timezone)
 
     async def on_startup(app: web.Application) -> None:
-        app["client"] = httpx.AsyncClient(http2=True, timeout=10)
+        app["client"] = push_client()
         app["senders"] = {
             "ios": apns
             or (APNs(settings, app["client"]) if settings.apns_enabled else None),

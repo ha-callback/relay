@@ -97,6 +97,15 @@ by platform (iPhone blue, Mac purple, Android green).
 - APNs VoIP pushes (iOS, iPadOS, visionOS), APNs time-sensitive alerts
   (macOS), FCM high-priority data messages (Android). It needs outbound HTTP/2
   for APNs, so it can't run on Cloudflare Workers.
+- One shared HTTP/2 client (`push_client`) for every push and token request,
+  keeping idle connections to Apple and Google open for an hour
+  (`PUSH_KEEPALIVE`; httpx's default of 5 s meant nearly every ring paid for
+  a new TCP + TLS handshake). If a kept connection turns out closed
+  (`ConnectError`, `RemoteProtocolError`), `post_with_retry` tries once more;
+  timeouts aren't retried, since the push may already have gone out.
+- Home Assistant can't send the pushes itself with a token from the relay:
+  Apple's provider token and Google's access token each let their holder
+  push anything to every Callback phone for up to an hour.
 
 Environment variables: `PUBLIC_URL`, `RELAY_SECRET`, `APNS_TEAM_ID`,
 `APNS_KEY_ID`, `APNS_BUNDLE_ID`, `APNS_PRIVATE_KEY`, `FCM_SERVICE_ACCOUNT`,

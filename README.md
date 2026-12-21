@@ -1,4 +1,16 @@
-# Callback push relay
+<p align="center">
+  <img src="docs/logo.png" alt="Callback logo" width="240">
+</p>
+
+<h1 align="center">Callback push relay</h1>
+
+<p align="center">
+  <a href="https://github.com/ha-callback/relay/actions/workflows/test.yml"><img src="https://github.com/ha-callback/relay/actions/workflows/test.yml/badge.svg?branch=main" alt="Test"></a>
+  <a href="https://github.com/ha-callback/relay/actions/workflows/deploy-fly.yml"><img src="https://github.com/ha-callback/relay/actions/workflows/deploy-fly.yml/badge.svg?branch=main" alt="Deploy to Fly.io"></a>
+  <a href="https://github.com/ha-callback/relay/tags"><img src="https://img.shields.io/github/v/tag/ha-callback/relay?label=version&sort=semver" alt="Latest version"></a>
+  <img src="https://img.shields.io/badge/Python-3.13-3776ab?logo=python&logoColor=white" alt="Python 3.13">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/ha-callback/relay" alt="MIT licence"></a>
+</p>
 
 Rings phones for [Callback](https://github.com/ha-callback/integration)
 on behalf of Home Assistant servers, so the publisher's Apple and Firebase keys
